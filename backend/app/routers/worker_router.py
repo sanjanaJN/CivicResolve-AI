@@ -15,6 +15,7 @@ from app.models import (
 from app.schemas import WorkerAvailabilityRequest, WorkerStatusUpdateRequest
 from app.services.ai_vision import validate_and_save_image
 from app.services.auth import require_roles
+from app.services.civic_assistant import compute_deadline_info, notify_issue_followers
 from app.services.geo import build_navigation_url
 from app.services.intelligence import check_resolution_authenticity
 from app.services.serializers import serialize_issue_detail
@@ -47,7 +48,12 @@ def list_worker_orders(
                 "status": wo.status,
                 "urgency": wo.urgency,
                 "required_action": wo.required_action,
-                "deadline": wo.deadline.isoformat() if wo.deadline else None,
+                "deadline": (
+                    wo.deadline.replace(tzinfo=timezone.utc).isoformat()
+                    if wo.deadline and wo.deadline.tzinfo is None
+                    else (wo.deadline.isoformat() if wo.deadline else None)
+                ),
+                **compute_deadline_info(wo.deadline, wo.status),
                 "completion_notes": wo.completion_notes,
                 "obstacle_notes": wo.obstacle_notes,
                 "authenticity_check": wo.authenticity_check,
@@ -132,6 +138,13 @@ def update_work_order_status(
                 message=note,
             )
         )
+    notify_issue_followers(
+        db,
+        issue,
+        title=f"Followed Issue {issue.complaint_code}: {issue.status}",
+        message=note,
+        exclude_user_ids={issue.reporter_id} if issue.reporter_id else None,
+    )
     db.commit()
     return {"message": f"Work order updated to {wo.status}.", "work_order_status": wo.status}
 
@@ -219,6 +232,13 @@ async def submit_completion_evidence(
                 message="Field crew uploaded completion evidence. Please inspect and confirm resolution.",
             )
         )
+    notify_issue_followers(
+        db,
+        issue,
+        title=f"Followed Issue {issue.complaint_code}: Repair Evidence Submitted",
+        message="Field crew uploaded repair completion evidence for verification.",
+        exclude_user_ids={issue.reporter_id} if issue.reporter_id else None,
+    )
 
     db.commit()
     db.refresh(issue)

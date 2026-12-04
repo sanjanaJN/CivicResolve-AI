@@ -11,6 +11,7 @@ import {
   Play,
   Wrench,
 } from 'lucide-react';
+import { DeadlineBadge } from '../components/DeadlineBadge';
 import { EmptyState, PriorityBadge, StatusBadge } from '../components/StatusBadges';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest, resolveMediaUrl } from '../services/api';
@@ -261,9 +262,12 @@ export const WorkerDashboard: React.FC = () => {
                         {wo.issue.address} ({wo.issue.latitude.toFixed(5)}, {wo.issue.longitude.toFixed(5)})
                       </p>
                       {wo.deadline && (
-                        <p className="text-xs font-semibold text-civic-terracottaDark inline-flex items-center gap-1">
-                          <Clock className="w-3.5 h-3.5" /> Due: {new Date(wo.deadline).toLocaleString()}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                          <DeadlineBadge deadline={wo.deadline} workOrderStatus={wo.status} />
+                          <span className="text-[11px] text-civic-muted inline-flex items-center gap-1">
+                            <Clock className="w-3 h-3" /> Due: {new Date(wo.deadline).toLocaleString()}
+                          </span>
+                        </div>
                       )}
                     </div>
                   </div>

@@ -280,3 +280,116 @@ def test_dataset_import_and_csv_export(client: TestClient):
     csv_export = client.get("/api/admin/export-csv", headers=admin_hdr)
     assert csv_export.status_code == 200
     assert "Complaint ID" in csv_export.text
+
+
+def test_follow_issue_and_follower_notifications(client: TestClient):
+    citizen_hdr = _auth_header(client, "ananya.citizen@civicresolve.in", "Citizen@123")
+    citizen2_hdr = _auth_header(client, "rohan.blr@civicresolve.in", "Citizen@123")
+    admin_hdr = _auth_header(client, "admin.bbmp@civicresolve.in", "Admin@123")
+
+    issues = client.get("/api/issues", headers=citizen_hdr).json()["items"]
+    verified = next(i for i in issues if i["complaint_code"] == "CR-BLR-2026-003")
+    pending = next(i for i in issues if i["complaint_code"] == "CR-BLR-2026-002")
+
+    # Cannot follow unverified issue
+    bad_flw = client.post(f"/api/issues/{pending['id']}/follow", headers=citizen_hdr)
+    assert bad_flw.status_code == 400
+
+    # Follow verified issue
+    flw = client.post(f"/api/issues/{verified['id']}/follow", headers=citizen2_hdr)
+    # citizen2 may already follow CR-BLR-2026-003 from seed; test duplicate follow prevention + citizen1 follow
+    if flw.status_code == 201:
+        dup_flw = client.post(f"/api/issues/{verified['id']}/follow", headers=citizen2_hdr)
+        assert dup_flw.status_code == 409
+    else:
+        assert flw.status_code == 409
+
+    # Citizen1 follows CR-BLR-2026-008
+    iss8 = next(i for i in issues if i["complaint_code"] == "CR-BLR-2026-008")
+    f8 = client.post(f"/api/issues/{iss8['id']}/follow", headers=citizen_hdr)
+    assert f8.status_code == 201
+    assert f8.json()["is_following"] is True
+
+    # Duplicate follow prevented
+    f8_dup = client.post(f"/api/issues/{iss8['id']}/follow", headers=citizen_hdr)
+    assert f8_dup.status_code == 409
+
+    # Followed list includes CR-BLR-2026-008
+    followed_list = client.get("/api/issues/followed", headers=citizen_hdr).json()["items"]
+    assert any(i["id"] == iss8["id"] for i in followed_list)
+
+    # Admin verifies/updates iss8 -> follower receives notification
+    client.post(
+        f"/api/admin/issues/{iss8['id']}/verify",
+        headers=admin_hdr,
+        json={"decision": "verify", "note": "Field inspection scheduled."},
+    )
+    notifs = client.get("/api/notifications", headers=citizen_hdr).json()["items"]
+    assert any("CR-BLR-2026-008" in n["title"] for n in notifs)
+
+    # Unfollow works cleanly
+    unflw = client.delete(f"/api/issues/{iss8['id']}/follow", headers=citizen_hdr)
+    assert unflw.status_code == 200
+    assert unflw.json()["is_following"] is False
+
+
+def test_deadline_alerts_ask_ai_pulse_qr_and_translate(client: TestClient):
+    admin_hdr = _auth_header(client, "admin.bbmp@civicresolve.in", "Admin@123")
+    citizen_hdr = _auth_header(client, "ananya.citizen@civicresolve.in", "Citizen@123")
+
+    # 1. Deadline alerts (seeded WO-BLR-1007 is overdue, WO-BLR-1008 is approaching)
+    dl = client.get("/api/admin/deadline-alerts", headers=admin_hdr)
+    assert dl.status_code == 200
+    dl_data = dl.json()
+    assert dl_data["overdue_count"] >= 1
+    assert dl_data["approaching_count"] >= 1
+
+    # 2. Ask Civic AI (data-driven fallback when no external key) + RBAC
+    assert (
+        client.post(
+            "/api/admin/ask-ai",
+            headers=citizen_hdr,
+            json={"question": "Which issues are overdue?"},
+        ).status_code
+        == 403
+    )
+    for q in [
+        "Which area has the most pending complaints?",
+        "How many critical issues are unresolved?",
+        "Which department has the highest workload?",
+        "Which issues are overdue?",
+    ]:
+        ai_res = client.post("/api/admin/ask-ai", headers=admin_hdr, json={"question": q})
+        assert ai_res.status_code == 200, ai_res.text
+        body = ai_res.json()
+        assert body["answer"]
+        assert "metrics_snapshot" in body
+
+    # 3. Daily Civic Pulse
+    pulse = client.get("/api/admin/daily-pulse", headers=admin_hdr)
+    assert pulse.status_code == 200
+    p_data = pulse.json()
+    assert "summary" in p_data
+    assert len(p_data["daily_trend"]) == 7
+
+    # 4. QR Public Issue Tracking strips PII and exact coordinates
+    track = client.get("/api/issues/track/CR-BLR-2026-003")
+    assert track.status_code == 200, track.text
+    t_data = track.json()
+    assert t_data["complaint_code"] == "CR-BLR-2026-003"
+    assert "latitude" not in t_data
+    assert "longitude" not in t_data
+    assert "reporter" not in t_data
+    assert "progress_percent" in t_data
+
+    # Unverified issue not exposed on public QR tracking
+    assert client.get("/api/issues/track/CR-BLR-2026-002").status_code == 404
+
+    # 5. Multilingual translation fallback
+    tr = client.post(
+        "/api/translate",
+        json={"text": "Road Damage Pothole near school", "target_language": "kn"},
+    )
+    assert tr.status_code == 200
+    assert tr.json()["target_language"] == "kn"
+    assert tr.json()["translated_text"]

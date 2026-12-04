@@ -33,6 +33,16 @@
 5. **Data Provenance & Honesty**:
    - Separates `official_verified`, `public_sourced` (OSM Bengaluru landmarks), `citizen_live`, and `demonstration` (seeded Bengaluru sample issues) records with retrieval timestamps.
 
+6. **Extended Civic Intelligence & Accessibility Capabilities**:
+   - **Voice-to-Complaint Reporting**: Microphone button in the Citizen report form using browser SpeechRecognition (`en-IN` / `kn-IN` / `hi-IN`) with editable transcript and manual typing fallback.
+   - **Smart Report Completeness Checker**: Live non-blocking checklist evaluating photo, GPS + address/ward, and description quality with improvement suggestions.
+   - **Multilingual Civic Assistant**: English, Kannada (`ಕನ್ನಡ`), and Hindi (`हिन्दी`) UI switcher across the Citizen Portal with Gemini-backed or offline dictionary fallback translation (`POST /api/translate`).
+   - **Follow an Issue**: Citizens can follow/unfollow verified civic issues (duplicate follows prevented), view them in a dedicated **Followed Issues** tab, and receive status change notifications.
+   - **Deadline Alert System**: Live work-order countdown badges, approaching-deadline highlights (`<12h`), and prominent overdue alerts in Admin Command and Field Worker Ops (`GET /api/admin/deadline-alerts`).
+   - **Ask Civic AI**: Compact Admin operations assistant answering ward backlog, critical count, department workload, and overdue queries strictly from live DB metrics (`POST /api/admin/ask-ai`), with a clearly labeled data-driven fallback.
+   - **QR-Based Civic Issue Tracking**: Pure-SVG scannable QR code on verified issues opening a privacy-safe public tracker (`/track/:id`, `GET /api/issues/track/{identifier}`) without exposing reporter PII or exact GPS coordinates.
+   - **Daily Civic Pulse**: Date- and ward-filterable daily summary (`GET /api/admin/daily-pulse`) showing new reports, resolved reports, critical issues, pending complaints, and 7-day trend charts.
+
 ---
 
 ## Project Structure
@@ -124,7 +134,10 @@ pytest backend/tests/test_civicresolve.py -v
 - `GET /api/issues/public` — Sanitized public transparency feed (no reporter PII)
 - `GET /api/issues`, `GET /api/issues/nearby`, `GET /api/issues/{id}`
 - `POST /api/issues/{id}/feedback`, `POST /api/issues/{id}/refresh-evidence`
+- `POST /api/issues/{id}/follow`, `DELETE /api/issues/{id}/follow`, `GET /api/issues/followed`, `GET /api/issues/track/{identifier}`
+- `POST /api/translate` — Multilingual translation (`en` / `kn` / `hi`) with offline fallback
 - `GET /api/admin/overview`, `GET /api/admin/analytics`, `GET /api/admin/export-csv`
+- `GET /api/admin/daily-pulse`, `GET /api/admin/deadline-alerts`, `POST /api/admin/ask-ai`
 - `POST /api/admin/issues/{id}/verify`, `POST /api/admin/issues/{id}/override-priority`, `POST /api/admin/issues/{id}/assign`, `POST /api/admin/issues/{id}/review-completion`
 - `POST /api/admin/duplicates/{dup_id}/resolve`, `POST /api/admin/datasets/import`, `POST /api/admin/datasets/fetch-overpass`
 - `GET /api/worker/work-orders`, `POST /api/worker/work-orders/{id}/status`, `POST /api/worker/work-orders/{id}/complete`

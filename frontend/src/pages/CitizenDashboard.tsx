@@ -1,14 +1,20 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
+  BellPlus,
+  BellRing,
   Camera,
   CheckCircle2,
+  ClipboardCheck,
   Clock,
   Crosshair,
   FilePlus2,
+  Languages,
   Layers,
   MapPin,
+  Mic,
+  MicOff,
   Sparkles,
   Users,
 } from 'lucide-react';
@@ -29,6 +35,12 @@ import {
   CivicIssueSummary,
   DuplicateCandidate,
 } from '../types';
+import {
+  LANGUAGE_OPTIONS,
+  LanguageCode,
+  tCategory,
+  tCitizen,
+} from '../utils/i18n';
 
 interface PreviewResult {
   preview_image_url: string;
@@ -66,10 +78,25 @@ const CATEGORIES = [
 export const CitizenDashboard: React.FC = () => {
   const { user } = useAuth();
   const [myIssues, setMyIssues] = useState<CivicIssueSummary[]>([]);
+  const [followedIssues, setFollowedIssues] = useState<CivicIssueSummary[]>([]);
   const [nearbyIssues, setNearbyIssues] = useState<CivicIssueSummary[]>([]);
   const [amenities, setAmenities] = useState<AmenityItem[]>([]);
   const [selectedDetail, setSelectedDetail] = useState<CivicIssueDetail | null>(null);
-  const [activeTab, setActiveTab] = useState<'overview' | 'report' | 'nearby'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'followed' | 'report' | 'nearby'>('overview');
+
+  // Multilingual state (Feature 3)
+  const [lang, setLang] = useState<LanguageCode>(() => {
+    const saved = localStorage.getItem('civicresolve_lang');
+    return saved === 'kn' || saved === 'hi' ? saved : 'en';
+  });
+  const [translatedMap, setTranslatedMap] = useState<Record<string, { text: string; disclosure: string }>>({});
+  const [translatingId, setTranslatingId] = useState<string | null>(null);
+
+  // Voice recognition state (Feature 1)
+  const [listening, setListening] = useState(false);
+  const [voiceNote, setVoiceNote] = useState<string | null>(null);
+  const recognitionRef = useRef<any>(null);
+  const [followBusyId, setFollowBusyId] = useState<string | null>(null);
 
   // Report Form State
   const [file, setFile] = useState<File | null>(null);
@@ -91,14 +118,16 @@ export const CitizenDashboard: React.FC = () => {
 
   const loadDashboard = async () => {
     if (!user) return;
-    const [mine, nearby, am] = await Promise.all([
+    const [mine, followed, nearby, am] = await Promise.all([
       apiRequest<{ items: CivicIssueSummary[] }>('/api/issues?my_reports=true'),
+      apiRequest<{ items: CivicIssueSummary[] }>('/api/issues/followed'),
       apiRequest<{ items: CivicIssueSummary[] }>(
         `/api/issues/nearby?latitude=${lat}&longitude=${lng}&radius_meters=5000`
       ),
       apiRequest<{ items: AmenityItem[] }>('/api/geo/amenities'),
     ]);
     setMyIssues(mine.items);
+    setFollowedIssues(followed.items);
     setNearbyIssues(nearby.items);
     setAmenities(am.items);
   };
@@ -106,6 +135,21 @@ export const CitizenDashboard: React.FC = () => {
   useEffect(() => {
     loadDashboard();
   }, [user]);
+
+  useEffect(() => {
+    localStorage.setItem('civicresolve_lang', lang);
+    setTranslatedMap({});
+  }, [lang]);
+
+  useEffect(() => {
+    return () => {
+      try {
+        recognitionRef.current?.stop?.();
+      } catch {
+        // ignore cleanup
+      }
+    };
+  }, []);
 
   if (!user) {
     return (
@@ -201,6 +245,111 @@ export const CitizenDashboard: React.FC = () => {
     }
   };
 
+  const handleVoiceToggle = () => {
+    if (listening) {
+      recognitionRef.current?.stop?.();
+      setListening(false);
+      return;
+    }
+    const SpeechRec =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRec) {
+      setVoiceNote(tCitizen(lang, 'voiceUnsupported'));
+      return;
+    }
+    setVoiceNote(null);
+    const recognition = new SpeechRec();
+    const locale = LANGUAGE_OPTIONS.find((l) => l.code === lang)?.speechLocale || 'en-IN';
+    recognition.lang = locale;
+    recognition.continuous = true;
+    recognition.interimResults = false;
+    recognition.onresult = (event: any) => {
+      let transcript = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        if (event.results[i].isFinal) {
+          transcript += event.results[i][0].transcript + ' ';
+        }
+      }
+      const clean = transcript.trim();
+      if (clean) {
+        setDescription((prev) => (prev.trim() ? `${prev.trim()} ${clean}` : clean));
+      }
+    };
+    recognition.onerror = () => {
+      setListening(false);
+      setVoiceNote(tCitizen(lang, 'voiceUnsupported'));
+    };
+    recognition.onend = () => {
+      setListening(false);
+    };
+    recognitionRef.current = recognition;
+    try {
+      recognition.start();
+      setListening(true);
+    } catch {
+      setListening(false);
+      setVoiceNote(tCitizen(lang, 'voiceUnsupported'));
+    }
+  };
+
+  const handleFollowToggle = async (iss: CivicIssueSummary, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setFollowBusyId(iss.id);
+    setBanner(null);
+    try {
+      if (iss.is_following) {
+        const res = await apiRequest<{ message: string }>(`/api/issues/${iss.id}/follow`, {
+          method: 'DELETE',
+        });
+        setBanner({ type: 'ok', text: res.message });
+      } else {
+        const res = await apiRequest<{ message: string }>(`/api/issues/${iss.id}/follow`, {
+          method: 'POST',
+        });
+        setBanner({ type: 'ok', text: res.message });
+      }
+      await loadDashboard();
+    } catch (err: any) {
+      setBanner({ type: 'err', text: err.message || 'Could not update follow status.' });
+    } finally {
+      setFollowBusyId(null);
+    }
+  };
+
+  const handleTranslateIssueCard = async (iss: CivicIssueSummary, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (lang === 'en') return;
+    setTranslatingId(iss.id);
+    try {
+      const res = await apiRequest<{ translated_text: string; disclosure: string }>('/api/translate', {
+        method: 'POST',
+        body: JSON.stringify({ text: iss.description, target_language: lang }),
+      });
+      setTranslatedMap((prev) => ({
+        ...prev,
+        [iss.id]: { text: res.translated_text, disclosure: res.disclosure },
+      }));
+    } catch {
+      setTranslatedMap((prev) => ({
+        ...prev,
+        [iss.id]: {
+          text: iss.description,
+          disclosure: 'Translation service unavailable; showing original description.',
+        },
+      }));
+    } finally {
+      setTranslatingId(null);
+    }
+  };
+
+  // Smart Report Completeness Checker (Feature 2)
+  const hasPhoto = Boolean(file);
+  const hasCoords = Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0);
+  const hasAddressDetails = Boolean(ward.trim() && address.trim());
+  const hasStrongLocation = hasCoords && hasAddressDetails;
+  const hasDetailedDescription = description.trim().length >= 20;
+  const completenessScore = [hasPhoto, hasStrongLocation, hasDetailedDescription].filter(Boolean).length;
+
   const handleSubmitReport = async (linkToMasterId?: string) => {
     if (!file) {
       setBanner({ type: 'err', text: 'Photograph is required to submit a civic report.' });
@@ -244,17 +393,36 @@ export const CitizenDashboard: React.FC = () => {
   return (
     <div className="min-h-screen bg-sand-ivory py-8 px-4 sm:px-6">
       <div className="max-w-7xl mx-auto space-y-6">
-        {/* Top Greeting & Action Bar */}
+        {/* Top Greeting, Language Switcher & Action Bar */}
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <span className="text-xs font-bold uppercase tracking-wider text-teal-primary">
-              Citizen Civic Portal · {user.ward || 'Bengaluru'}
+              {tCitizen(lang, 'portalTag')} · {user.ward || 'Bengaluru'}
             </span>
             <h1 className="font-display text-3xl sm:text-4xl text-teal-deep">
-              Welcome, {user.full_name}
+              {tCitizen(lang, 'welcome')}, {user.full_name}
             </h1>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Accessible Multilingual Selector */}
+            <div className="inline-flex items-center gap-1 bg-white border border-sand-base rounded-xl p-1 shadow-sm">
+              <Languages className="w-3.5 h-3.5 text-teal-primary ml-1.5 mr-0.5" />
+              {LANGUAGE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.code}
+                  type="button"
+                  onClick={() => setLang(opt.code)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
+                    lang === opt.code
+                      ? 'bg-teal-deep text-sand-ivory'
+                      : 'text-civic-text hover:bg-sand-warm'
+                  }`}
+                >
+                  {opt.code === 'en' ? 'EN' : opt.code === 'kn' ? 'ಕನ್ನಡ' : 'हिन्दी'}
+                </button>
+              ))}
+            </div>
+
             <button
               onClick={() => setActiveTab('overview')}
               className={`px-4 py-2 rounded-xl text-xs font-semibold border transition ${
@@ -263,7 +431,18 @@ export const CitizenDashboard: React.FC = () => {
                   : 'bg-white text-civic-text border-sand-base'
               }`}
             >
-              My Complaints &amp; Map
+              {tCitizen(lang, 'tabOverview')}
+            </button>
+            <button
+              onClick={() => setActiveTab('followed')}
+              className={`px-4 py-2 rounded-xl text-xs font-semibold border transition inline-flex items-center gap-1.5 ${
+                activeTab === 'followed'
+                  ? 'bg-teal-deep text-sand-ivory border-teal-deep'
+                  : 'bg-white text-civic-text border-sand-base'
+              }`}
+            >
+              <BellRing className="w-3.5 h-3.5" />
+              {tCitizen(lang, 'tabFollowed')} ({followedIssues.length})
             </button>
             <button
               onClick={() => setActiveTab('nearby')}
@@ -273,13 +452,13 @@ export const CitizenDashboard: React.FC = () => {
                   : 'bg-white text-civic-text border-sand-base'
               }`}
             >
-              Nearby Problems ({nearbyIssues.length})
+              {tCitizen(lang, 'tabNearby')} ({nearbyIssues.length})
             </button>
             <button
               onClick={() => setActiveTab('report')}
               className="px-4 py-2.5 rounded-xl text-xs font-semibold bg-civic-terracotta text-white hover:bg-civic-terracottaDark transition inline-flex items-center gap-1.5 shadow-sm"
             >
-              <FilePlus2 className="w-4 h-4" /> Report New Issue
+              <FilePlus2 className="w-4 h-4" /> {tCitizen(lang, 'tabReport')}
             </button>
           </div>
         </div>
@@ -298,10 +477,10 @@ export const CitizenDashboard: React.FC = () => {
 
         {/* Overview KPIs */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <MetricCard label="Total Reports" value={total} icon={<FilePlus2 className="w-5 h-5" />} accent="teal" />
-          <MetricCard label="Pending Assessment" value={pending} icon={<Clock className="w-5 h-5" />} accent="sand" />
-          <MetricCard label="Under Progress" value={inProgress} icon={<AlertTriangle className="w-5 h-5" />} accent="terracotta" />
-          <MetricCard label="Resolved" value={resolved} icon={<CheckCircle2 className="w-5 h-5" />} accent="deep" />
+          <MetricCard label={tCitizen(lang, 'kpiTotal')} value={total} icon={<FilePlus2 className="w-5 h-5" />} accent="teal" />
+          <MetricCard label={tCitizen(lang, 'kpiPending')} value={pending} icon={<Clock className="w-5 h-5" />} accent="sand" />
+          <MetricCard label={tCitizen(lang, 'kpiProgress')} value={inProgress} icon={<AlertTriangle className="w-5 h-5" />} accent="terracotta" />
+          <MetricCard label={tCitizen(lang, 'kpiResolved')} value={resolved} icon={<CheckCircle2 className="w-5 h-5" />} accent="deep" />
         </div>
 
         {activeTab === 'report' && (
@@ -309,7 +488,7 @@ export const CitizenDashboard: React.FC = () => {
             {/* Left: Form */}
             <div className="lg:col-span-6 bg-white rounded-3xl p-6 border border-sand-base/70 shadow-card space-y-5">
               <div className="flex items-center justify-between">
-                <h2 className="text-lg font-bold text-teal-deep">Submit New Civic Issue</h2>
+                <h2 className="text-lg font-bold text-teal-deep">{tCitizen(lang, 'formTitle')}</h2>
                 <span className="text-[11px] font-mono text-civic-muted bg-sand-ivory px-2.5 py-1 rounded-lg">
                   Timestamp: {reportTimestamp}
                 </span>
@@ -318,7 +497,7 @@ export const CitizenDashboard: React.FC = () => {
               {/* Photo Upload */}
               <div>
                 <label className="block text-xs font-semibold text-civic-text mb-1.5">
-                  1. Upload Issue Photograph (JPEG / PNG / WEBP)
+                  {tCitizen(lang, 'stepPhoto')}
                 </label>
                 <label className="flex flex-col items-center justify-center border-2 border-dashed border-sand-base rounded-2xl p-5 bg-sand-ivory/50 cursor-pointer hover:border-teal-primary transition">
                   {localPreview ? (
@@ -331,10 +510,10 @@ export const CitizenDashboard: React.FC = () => {
                     <>
                       <Camera className="w-8 h-8 text-teal-primary mb-2" />
                       <span className="text-xs font-semibold text-teal-deep">
-                        Click to choose photograph evidence
+                        {tCitizen(lang, 'photoHintTitle')}
                       </span>
                       <span className="text-[11px] text-civic-muted mt-0.5">
-                        Used for AI severity detection &amp; visual duplicate matching
+                        {tCitizen(lang, 'photoHintSub')}
                       </span>
                     </>
                   )}
@@ -351,19 +530,19 @@ export const CitizenDashboard: React.FC = () => {
               <div className="space-y-3 bg-sand-ivory p-4 rounded-2xl border border-sand-light">
                 <div className="flex items-center justify-between">
                   <label className="text-xs font-semibold text-teal-deep inline-flex items-center gap-1.5">
-                    <MapPin className="w-3.5 h-3.5" /> 2. GPS Coordinates (or click map on right)
+                    <MapPin className="w-3.5 h-3.5" /> {tCitizen(lang, 'stepLocation')}
                   </label>
                   <button
                     type="button"
                     onClick={handleUseBrowserGPS}
                     className="px-3 py-1 rounded-lg bg-teal-deep text-sand-ivory text-[11px] font-semibold inline-flex items-center gap-1"
                   >
-                    <Crosshair className="w-3 h-3" /> Capture GPS
+                    <Crosshair className="w-3 h-3" /> {tCitizen(lang, 'captureGps')}
                   </button>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <span className="text-[11px] text-civic-muted">Latitude</span>
+                    <span className="text-[11px] text-civic-muted">{tCitizen(lang, 'latitude')}</span>
                     <input
                       type="number"
                       step="0.000001"
@@ -376,7 +555,7 @@ export const CitizenDashboard: React.FC = () => {
                     />
                   </div>
                   <div>
-                    <span className="text-[11px] text-civic-muted">Longitude</span>
+                    <span className="text-[11px] text-civic-muted">{tCitizen(lang, 'longitude')}</span>
                     <input
                       type="number"
                       step="0.000001"
@@ -391,7 +570,7 @@ export const CitizenDashboard: React.FC = () => {
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <input
-                    placeholder="Ward (e.g. Koramangala)"
+                    placeholder={tCitizen(lang, 'wardPlaceholder')}
                     value={ward}
                     onChange={(e) => {
                       setWard(e.target.value);
@@ -400,7 +579,7 @@ export const CitizenDashboard: React.FC = () => {
                     className="rounded-xl border border-sand-base bg-white px-3 py-1.5 text-xs"
                   />
                   <input
-                    placeholder="Landmark / Street address"
+                    placeholder={tCitizen(lang, 'addressPlaceholder')}
                     value={address}
                     onChange={(e) => {
                       setAddress(e.target.value);
@@ -415,45 +594,126 @@ export const CitizenDashboard: React.FC = () => {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-civic-text mb-1">
-                    3. Issue Category
+                    {tCitizen(lang, 'stepCategory')}
                   </label>
                   <select
                     value={category}
                     onChange={(e) => setCategory(e.target.value)}
                     className="w-full rounded-xl border border-sand-base bg-white px-3 py-2 text-xs font-medium"
                   >
-                    <option value="AUTO">Let AI Identify Automatically</option>
+                    <option value="AUTO">{tCategory(lang, 'AUTO')}</option>
                     {CATEGORIES.filter((c) => c !== 'AUTO').map((c) => (
                       <option key={c} value={c}>
-                        {c}
+                        {tCategory(lang, c)}
                       </option>
                     ))}
                   </select>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-civic-text mb-1">
-                    Short Title (Optional)
+                    {tCitizen(lang, 'shortTitle')}
                   </label>
                   <input
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
-                    placeholder="Auto-filled by AI if blank"
+                    placeholder={tCitizen(lang, 'shortTitlePlaceholder')}
                     className="w-full rounded-xl border border-sand-base bg-white px-3 py-2 text-xs"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-civic-text mb-1">
-                  Description / Observations
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-semibold text-civic-text">
+                    {tCitizen(lang, 'descriptionLabel')}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleVoiceToggle}
+                    className={`px-3 py-1 rounded-xl text-[11px] font-bold inline-flex items-center gap-1.5 border transition ${
+                      listening
+                        ? 'bg-civic-terracotta text-white border-civic-terracotta animate-pulse'
+                        : 'bg-teal-mist text-teal-deep border-teal-primary/30 hover:bg-teal-primary hover:text-white'
+                    }`}
+                  >
+                    {listening ? (
+                      <>
+                        <MicOff className="w-3.5 h-3.5" /> {tCitizen(lang, 'voiceStop')}
+                      </>
+                    ) : (
+                      <>
+                        <Mic className="w-3.5 h-3.5" /> {tCitizen(lang, 'voiceStart')}
+                      </>
+                    )}
+                  </button>
+                </div>
+                {listening && (
+                  <p className="text-[11px] font-semibold text-civic-terracottaDark mb-1.5">
+                    {tCitizen(lang, 'voiceListening')}
+                  </p>
+                )}
+                {voiceNote && (
+                  <p className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mb-1.5">
+                    {voiceNote}
+                  </p>
+                )}
                 <textarea
-                  rows={2}
+                  rows={3}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Describe hazard, depth, or obstruction..."
+                  placeholder={tCitizen(lang, 'descriptionPlaceholder')}
                   className="w-full rounded-xl border border-sand-base bg-white px-3 py-2 text-xs"
                 />
+              </div>
+
+              {/* Smart Report Completeness Checker (Feature 2) */}
+              <div className="rounded-2xl bg-sand-ivory border border-sand-base/80 p-3.5 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-teal-deep inline-flex items-center gap-1.5">
+                    <ClipboardCheck className="w-4 h-4 text-teal-primary" />
+                    {tCitizen(lang, 'completenessTitle')}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                      completenessScore === 3
+                        ? 'bg-emerald-100 text-emerald-900'
+                        : 'bg-amber-100 text-amber-900'
+                    }`}
+                  >
+                    {completenessScore}/3 ·{' '}
+                    {completenessScore === 3
+                      ? tCitizen(lang, 'completenessReady')
+                      : tCitizen(lang, 'completenessIncomplete')}
+                  </span>
+                </div>
+                <div className="h-1.5 rounded-full bg-sand-light overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      completenessScore === 3 ? 'bg-civic-emerald' : 'bg-civic-amber'
+                    }`}
+                    style={{ width: `${(completenessScore / 3) * 100}%` }}
+                  />
+                </div>
+                <ul className="space-y-1 text-[11px] text-civic-text">
+                  <li className="flex items-start gap-1.5">
+                    <span className={hasPhoto ? 'text-civic-emerald font-bold' : 'text-civic-terracottaDark font-bold'}>
+                      {hasPhoto ? '✓' : '○'}
+                    </span>
+                    <span>{hasPhoto ? tCitizen(lang, 'checkPhotoOk') : tCitizen(lang, 'checkPhotoMissing')}</span>
+                  </li>
+                  <li className="flex items-start gap-1.5">
+                    <span className={hasStrongLocation ? 'text-civic-emerald font-bold' : 'text-amber-700 font-bold'}>
+                      {hasStrongLocation ? '✓' : '○'}
+                    </span>
+                    <span>{hasStrongLocation ? tCitizen(lang, 'checkLocationOk') : tCitizen(lang, 'checkLocationWeak')}</span>
+                  </li>
+                  <li className="flex items-start gap-1.5">
+                    <span className={hasDetailedDescription ? 'text-civic-emerald font-bold' : 'text-amber-700 font-bold'}>
+                      {hasDetailedDescription ? '✓' : '○'}
+                    </span>
+                    <span>{hasDetailedDescription ? tCitizen(lang, 'checkDescOk') : tCitizen(lang, 'checkDescMissing')}</span>
+                  </li>
+                </ul>
               </div>
 
               <div className="flex flex-wrap gap-3 pt-1">
@@ -464,7 +724,7 @@ export const CitizenDashboard: React.FC = () => {
                   className="px-4 py-2.5 rounded-xl bg-sand-light text-teal-deep border border-sand-dark/40 text-xs font-bold inline-flex items-center gap-1.5 hover:bg-sand-base/60 disabled:opacity-50"
                 >
                   <Sparkles className="w-4 h-4 text-teal-primary" />
-                  {analyzing ? 'Analyzing Image & Duplicates...' : 'Analyze Image & Check Duplicates'}
+                  {analyzing ? tCitizen(lang, 'analyzingBtn') : tCitizen(lang, 'analyzeBtn')}
                 </button>
                 <button
                   type="button"
@@ -472,7 +732,7 @@ export const CitizenDashboard: React.FC = () => {
                   disabled={submitting || !file}
                   className="flex-1 px-5 py-2.5 rounded-xl bg-teal-deep text-sand-ivory text-xs font-bold hover:bg-teal-primary transition disabled:opacity-50"
                 >
-                  {submitting ? 'Submitting...' : 'Submit New Civic Report'}
+                  {submitting ? tCitizen(lang, 'submittingBtn') : tCitizen(lang, 'submitBtn')}
                 </button>
               </div>
             </div>
@@ -481,7 +741,7 @@ export const CitizenDashboard: React.FC = () => {
             <div className="lg:col-span-6 space-y-5">
               <div className="bg-white rounded-3xl p-4 border border-sand-base/70 shadow-card space-y-2">
                 <p className="text-xs font-semibold text-teal-deep">
-                  Click anywhere on the Bengaluru map to refine exact GPS location
+                  {tCitizen(lang, 'mapHelp')}
                 </p>
                 <CivicMap
                   issues={nearbyIssues}
@@ -596,7 +856,7 @@ export const CitizenDashboard: React.FC = () => {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <div className="lg:col-span-6 space-y-4">
               <h2 className="font-bold text-teal-deep text-base">
-                Your Reported Complaints &amp; Recent Activity
+                {tCitizen(lang, 'myReportsHeading')}
               </h2>
               {myIssues.length === 0 ? (
                 <EmptyState
@@ -607,7 +867,7 @@ export const CitizenDashboard: React.FC = () => {
                       onClick={() => setActiveTab('report')}
                       className="px-4 py-2 rounded-xl bg-teal-deep text-sand-ivory text-xs font-semibold"
                     >
-                      Report First Issue
+                      {tCitizen(lang, 'tabReport')}
                     </button>
                   }
                 />
@@ -635,8 +895,28 @@ export const CitizenDashboard: React.FC = () => {
                         </div>
                         <h3 className="font-bold text-teal-deep text-sm truncate">{iss.title}</h3>
                         <p className="text-xs text-civic-muted">
-                          {iss.ward} · {iss.category} · {new Date(iss.created_at).toLocaleDateString()}
+                          {iss.ward} · {tCategory(lang, iss.category)} · {new Date(iss.created_at).toLocaleDateString()}
                         </p>
+                        {lang !== 'en' && (
+                          <div className="pt-0.5">
+                            {translatedMap[iss.id] ? (
+                              <div className="text-[11px] bg-teal-mist/50 border border-teal-primary/20 rounded-lg p-2 space-y-0.5">
+                                <p className="text-teal-deep">{translatedMap[iss.id].text}</p>
+                                <p className="text-[10px] text-civic-muted">{translatedMap[iss.id].disclosure}</p>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={translatingId === iss.id}
+                                onClick={(e) => handleTranslateIssueCard(iss, e)}
+                                className="text-[11px] font-semibold text-teal-primary hover:underline inline-flex items-center gap-1"
+                              >
+                                <Languages className="w-3 h-3" />
+                                {translatingId === iss.id ? tCitizen(lang, 'translating') : tCitizen(lang, 'translateLabel')}
+                              </button>
+                            )}
+                          </div>
+                        )}
                         <div className="flex flex-wrap items-center gap-2 pt-1">
                           <PriorityBadge
                             level={iss.priority?.priority_level}
@@ -661,7 +941,7 @@ export const CitizenDashboard: React.FC = () => {
             </div>
 
             <div className="lg:col-span-6 space-y-3">
-              <h2 className="font-bold text-teal-deep text-base">Interactive Bengaluru Issue Map</h2>
+              <h2 className="font-bold text-teal-deep text-base">{tCitizen(lang, 'mapHeading')}</h2>
               <CivicMap
                 issues={[...myIssues, ...nearbyIssues.filter((n) => !myIssues.some((m) => m.id === n.id))]}
                 amenities={amenities}
@@ -672,30 +952,129 @@ export const CitizenDashboard: React.FC = () => {
           </div>
         )}
 
+        {activeTab === 'followed' && (
+          <div className="space-y-4">
+            <h2 className="font-bold text-teal-deep text-base flex items-center gap-2">
+              <BellRing className="w-4 h-4 text-teal-primary" />
+              {tCitizen(lang, 'followedHeading')}
+            </h2>
+            {followedIssues.length === 0 ? (
+              <EmptyState
+                title={tCitizen(lang, 'followedEmptyTitle')}
+                description={tCitizen(lang, 'followedEmptyDesc')}
+                action={
+                  <button
+                    onClick={() => setActiveTab('nearby')}
+                    className="px-4 py-2 rounded-xl bg-teal-deep text-sand-ivory text-xs font-semibold"
+                  >
+                    {tCitizen(lang, 'tabNearby')}
+                  </button>
+                }
+              />
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {followedIssues.map((iss) => (
+                  <div
+                    key={iss.id}
+                    onClick={() => openDetail(iss.id)}
+                    className="bg-white rounded-2xl p-4 border border-teal-primary/30 shadow-card hover:shadow-civic cursor-pointer space-y-2.5 flex flex-col justify-between"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-mono font-semibold text-teal-primary">{iss.complaint_code}</span>
+                        <StatusBadge status={iss.status} />
+                      </div>
+                      <h3 className="font-bold text-teal-deep text-sm">{iss.title}</h3>
+                      <p className="text-xs text-civic-muted">
+                        {iss.ward} · {tCategory(lang, iss.category)}
+                      </p>
+                      {lang !== 'en' && (
+                        translatedMap[iss.id] ? (
+                          <p className="text-[11px] bg-teal-mist/50 p-2 rounded-lg text-teal-deep">
+                            {translatedMap[iss.id].text}
+                          </p>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={(e) => handleTranslateIssueCard(iss, e)}
+                            className="text-[11px] text-teal-primary font-semibold hover:underline inline-flex items-center gap-1"
+                          >
+                            <Languages className="w-3 h-3" /> {tCitizen(lang, 'translateLabel')}
+                          </button>
+                        )
+                      )}
+                    </div>
+                    <div className="flex items-center justify-between pt-2 border-t border-sand-light">
+                      <PriorityBadge level={iss.priority?.priority_level} score={iss.priority?.total_score} />
+                      <button
+                        type="button"
+                        disabled={followBusyId === iss.id}
+                        onClick={(e) => handleFollowToggle(iss, e)}
+                        className="px-3 py-1 rounded-lg bg-teal-deep text-sand-ivory text-[11px] font-semibold inline-flex items-center gap-1"
+                      >
+                        <BellRing className="w-3 h-3" /> {tCitizen(lang, 'followingBtn')} ({iss.follower_count ?? 1})
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {activeTab === 'nearby' && (
           <div className="space-y-4">
             <h2 className="font-bold text-teal-deep text-base">
-              Nearby Previously Reported Problems (Avoid Duplicate Work Orders)
+              {tCitizen(lang, 'nearbyHeading')}
             </h2>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {nearbyIssues.map((iss) => (
                 <div
                   key={iss.id}
                   onClick={() => openDetail(iss.id)}
-                  className="bg-white rounded-2xl p-4 border border-sand-light shadow-card hover:shadow-civic cursor-pointer space-y-2.5"
+                  className="bg-white rounded-2xl p-4 border border-sand-light shadow-card hover:shadow-civic cursor-pointer space-y-2.5 flex flex-col justify-between"
                 >
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-mono font-semibold text-teal-primary">{iss.complaint_code}</span>
-                    {typeof iss.distance_meters === 'number' && (
-                      <span className="text-civic-muted">{iss.distance_meters.toFixed(0)}m away</span>
-                    )}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-mono font-semibold text-teal-primary">{iss.complaint_code}</span>
+                      {typeof iss.distance_meters === 'number' && (
+                        <span className="text-civic-muted">{iss.distance_meters.toFixed(0)}m away</span>
+                      )}
+                    </div>
+                    <h3 className="font-bold text-teal-deep text-sm">{iss.title}</h3>
+                    <p className="text-xs text-civic-muted">
+                      {iss.ward} · {tCategory(lang, iss.category)}
+                    </p>
                   </div>
-                  <h3 className="font-bold text-teal-deep text-sm">{iss.title}</h3>
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-sand-light">
                     <StatusBadge status={iss.status} />
-                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-civic-text">
-                      <Users className="w-3.5 h-3.5 text-teal-primary" /> {iss.supporting_count}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-civic-text">
+                        <Users className="w-3.5 h-3.5 text-teal-primary" /> {iss.supporting_count}
+                      </span>
+                      {iss.verification_status === 'Verified' && (
+                        <button
+                          type="button"
+                          disabled={followBusyId === iss.id}
+                          onClick={(e) => handleFollowToggle(iss, e)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border inline-flex items-center gap-1 transition ${
+                            iss.is_following
+                              ? 'bg-teal-deep text-sand-ivory border-teal-deep'
+                              : 'bg-teal-mist text-teal-deep border-teal-primary/30 hover:bg-teal-primary hover:text-white'
+                          }`}
+                        >
+                          {iss.is_following ? (
+                            <>
+                              <BellRing className="w-3 h-3" /> {tCitizen(lang, 'followingBtn')}
+                            </>
+                          ) : (
+                            <>
+                              <BellPlus className="w-3 h-3" /> {tCitizen(lang, 'followBtn')}
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               ))}
@@ -708,6 +1087,7 @@ export const CitizenDashboard: React.FC = () => {
         <IssueDetailModal
           issue={selectedDetail}
           role="citizen"
+          language={lang}
           onClose={() => setSelectedDetail(null)}
           onUpdated={() => {
             openDetail(selectedDetail.id);

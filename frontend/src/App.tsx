@@ -6,6 +6,7 @@ import { AdminDashboard } from './pages/AdminDashboard';
 import { AuthPage } from './pages/AuthPage';
 import { CitizenDashboard } from './pages/CitizenDashboard';
 import { LandingPage } from './pages/LandingPage';
+import { PublicTrackPage } from './pages/PublicTrackPage';
 import { PublicTransparencyPage } from './pages/PublicTransparencyPage';
 import { WorkerDashboard } from './pages/WorkerDashboard';
 
@@ -20,6 +21,7 @@ export const App: React.FC = () => {
               <Route path="/" element={<LandingPage />} />
               <Route path="/auth" element={<AuthPage />} />
               <Route path="/transparency" element={<PublicTransparencyPage />} />
+              <Route path="/track/:id" element={<PublicTrackPage />} />
               <Route path="/citizen" element={<CitizenDashboard />} />
               <Route path="/admin" element={<AdminDashboard />} />
               <Route path="/worker" element={<WorkerDashboard />} />

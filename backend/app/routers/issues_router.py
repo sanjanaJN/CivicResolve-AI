@@ -13,6 +13,7 @@ from app.models import (
     DuplicateRelationship,
     Feedback,
     IssueEvidence,
+    IssueFollower,
     Notification,
     StatusHistory,
     User,
@@ -26,11 +27,16 @@ from app.services.ai_vision import (
     validate_and_save_image,
 )
 from app.services.auth import get_current_user, get_optional_user, require_roles
+from app.services.civic_assistant import notify_issue_followers
 from app.services.duplicate_detector import find_duplicate_candidates
 from app.services.geo import bounding_box, find_nearby_amenities, haversine_meters, infer_bengaluru_ward
 from app.services.intelligence import analyze_report_integrity
 from app.services.priority_engine import calculate_priority
-from app.services.serializers import serialize_issue_detail, serialize_issue_summary
+from app.services.serializers import (
+    serialize_issue_detail,
+    serialize_issue_summary,
+    serialize_public_track_issue,
+)
 
 router = APIRouter(prefix="/api/issues", tags=["Civic Issues"])
 
@@ -338,6 +344,7 @@ def list_nearby_issues(
     longitude: float,
     radius_meters: float = 1500.0,
     db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_user),
 ):
     min_lat, max_lat, min_lng, max_lng = bounding_box(latitude, longitude, radius_meters)
     candidates = (
@@ -353,14 +360,69 @@ def list_nearby_issues(
         .all()
     )
     results = []
+    uid = current_user.id if current_user else None
     for iss in candidates:
         dist = haversine_meters(latitude, longitude, iss.latitude, iss.longitude)
         if dist <= radius_meters:
-            summary = serialize_issue_summary(db, iss, include_reporter=False)
+            summary = serialize_issue_summary(
+                db, iss, include_reporter=False, current_user_id=uid
+            )
             summary["distance_meters"] = round(dist, 1)
             results.append(summary)
     results.sort(key=lambda r: r["distance_meters"])
     return {"items": results}
+
+
+@router.get("/followed")
+def list_followed_issues(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    follows = (
+        db.query(IssueFollower)
+        .filter(IssueFollower.user_id == current_user.id)
+        .order_by(IssueFollower.created_at.desc())
+        .all()
+    )
+    items = []
+    for flw in follows:
+        if flw.issue and flw.issue.status != "Rejected":
+            items.append(
+                serialize_issue_summary(
+                    db,
+                    flw.issue,
+                    include_reporter=(flw.issue.reporter_id == current_user.id),
+                    current_user_id=current_user.id,
+                )
+            )
+    return {"items": items}
+
+
+@router.get("/track/{identifier}")
+def track_public_issue(
+    identifier: str,
+    db: Session = Depends(get_db),
+):
+    """Public QR-code tracking endpoint for verified civic issues (no PII or exact coordinates)."""
+    clean_id = identifier.strip()
+    issue = (
+        db.query(CivicIssue)
+        .filter(
+            (CivicIssue.id == clean_id)
+            | (CivicIssue.complaint_code == clean_id.upper())
+        )
+        .first()
+    )
+    if (
+        not issue
+        or issue.verification_status != "Verified"
+        or issue.status == "Rejected"
+    ):
+        raise HTTPException(
+            status_code=404,
+            detail="Verified civic issue not found for this tracking QR code.",
+        )
+    return serialize_public_track_issue(issue)
 
 
 @router.get("")
@@ -409,12 +471,14 @@ def list_issues(
 
     issues = q.order_by(CivicIssue.created_at.desc()).all()
     include_reporter = bool(current_user and current_user.role == "admin")
+    uid = current_user.id if current_user else None
     return {
         "items": [
             serialize_issue_summary(
                 db,
                 iss,
                 include_reporter=include_reporter or (current_user and iss.reporter_id == current_user.id),
+                current_user_id=uid,
             )
             for iss in issues
         ]
@@ -434,7 +498,79 @@ def get_issue_detail(
         current_user
         and (current_user.role in ("admin", "worker") or issue.reporter_id == current_user.id)
     )
-    return serialize_issue_detail(db, issue, include_private=include_private)
+    return serialize_issue_detail(
+        db,
+        issue,
+        include_private=include_private,
+        current_user_id=current_user.id if current_user else None,
+    )
+
+
+@router.post("/{issue_id}/follow", status_code=status.HTTP_201_CREATED)
+def follow_issue(
+    issue_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("citizen", "admin")),
+):
+    issue = db.get(CivicIssue, issue_id)
+    if not issue:
+        raise HTTPException(status_code=404, detail="Civic issue not found.")
+    if issue.verification_status != "Verified" or issue.status == "Rejected":
+        raise HTTPException(
+            status_code=400,
+            detail="Only verified civic issues can be followed.",
+        )
+
+    existing = (
+        db.query(IssueFollower)
+        .filter(
+            IssueFollower.issue_id == issue.id,
+            IssueFollower.user_id == current_user.id,
+        )
+        .first()
+    )
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="You are already following this civic issue.",
+        )
+
+    db.add(IssueFollower(issue_id=issue.id, user_id=current_user.id))
+    db.commit()
+    db.refresh(issue)
+    return {
+        "message": f"Now following {issue.complaint_code}. You will be notified of status updates.",
+        "is_following": True,
+        "follower_count": len(issue.followers),
+    }
+
+
+@router.delete("/{issue_id}/follow")
+def unfollow_issue(
+    issue_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("citizen", "admin")),
+):
+    issue = db.get(CivicIssue, issue_id)
+    if not issue:
+        raise HTTPException(status_code=404, detail="Civic issue not found.")
+    existing = (
+        db.query(IssueFollower)
+        .filter(
+            IssueFollower.issue_id == issue.id,
+            IssueFollower.user_id == current_user.id,
+        )
+        .first()
+    )
+    if existing:
+        db.delete(existing)
+        db.commit()
+        db.refresh(issue)
+    return {
+        "message": f"Unfollowed {issue.complaint_code}.",
+        "is_following": False,
+        "follower_count": len(issue.followers),
+    }
 
 
 @router.post("/{issue_id}/feedback")
@@ -491,6 +627,13 @@ def submit_citizen_feedback(
         latest_wo.status = "Verified" if payload.confirmed_resolved else "Reopened"
 
     calculate_priority(db, issue)
+    notify_issue_followers(
+        db,
+        issue,
+        title=f"Followed Issue {issue.complaint_code}: {issue.status}",
+        message=note,
+        exclude_user_ids={current_user.id},
+    )
     db.commit()
     db.refresh(issue)
     return {

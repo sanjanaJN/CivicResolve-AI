@@ -17,6 +17,7 @@ from app.models import (
     Feedback,
     GeographicReferenceData,
     IssueEvidence,
+    IssueFollower,
     Notification,
     StatusHistory,
     User,
@@ -768,6 +769,18 @@ def seed_database_if_empty(db: Session) -> None:
         ]
     )
     calculate_priority(db, iss7)
+    wo7 = WorkOrder(
+        work_order_code="WO-BLR-1007",
+        issue_id=iss7.id,
+        department_id=dept_map["WATER"].id,
+        assigned_worker_id=worker_users["STORMWATER"].id,
+        created_by_id=admin.id,
+        urgency="High",
+        required_action="Replace leaking potable pipe coupling and pressure-test joint.",
+        status="In Progress",
+        deadline=now - timedelta(hours=5),
+    )
+    db.add(wo7)
 
     # Issue 8: Fallen Tree in HSR Layout (Flagged suspicious / needs official review + newly assigned demo)
     iss8 = CivicIssue(
@@ -825,6 +838,9 @@ def seed_database_if_empty(db: Session) -> None:
     )
     db.add(wo8)
     calculate_priority(db, iss8)
+
+    # Seed initial issue follower so Followed Issues tab is demonstrated cleanly
+    db.add(IssueFollower(issue_id=iss3.id, user_id=citizen2.id))
 
     # Seed notifications
     db.add_all(

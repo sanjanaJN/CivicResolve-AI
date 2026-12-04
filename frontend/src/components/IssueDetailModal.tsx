@@ -1,12 +1,19 @@
 import React, { useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   AlertCircle,
+  BellPlus,
+  BellRing,
   Calendar,
   CheckCircle2,
   Clock,
+  Copy,
+  Download,
   ExternalLink,
+  Languages,
   Layers,
   MapPin,
+  QrCode,
   RefreshCw,
   ShieldAlert,
   Sparkles,
@@ -16,6 +23,9 @@ import {
 } from 'lucide-react';
 import { apiRequest, resolveMediaUrl } from '../services/api';
 import { CivicIssueDetail } from '../types';
+import { LanguageCode } from '../utils/i18n';
+import { DeadlineBadge } from './DeadlineBadge';
+import { QRCodeSVG } from './QRCodeSVG';
 import {
   AIAdapterBadge,
   FreshnessBadge,
@@ -27,6 +37,7 @@ import {
 interface IssueDetailModalProps {
   issue: CivicIssueDetail;
   role?: 'citizen' | 'admin' | 'worker' | 'public';
+  language?: LanguageCode;
   onClose: () => void;
   onUpdated?: () => void;
   adminSlot?: React.ReactNode;
@@ -35,6 +46,7 @@ interface IssueDetailModalProps {
 export const IssueDetailModal: React.FC<IssueDetailModalProps> = ({
   issue,
   role = 'public',
+  language = 'en',
   onClose,
   onUpdated,
   adminSlot,
@@ -45,8 +57,74 @@ export const IssueDetailModal: React.FC<IssueDetailModalProps> = ({
   const [submittingFeedback, setSubmittingFeedback] = useState(false);
   const [refreshFile, setRefreshFile] = useState<File | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [followBusy, setFollowBusy] = useState(false);
+  const [translatedDesc, setTranslatedDesc] = useState<{ text: string; disclosure: string } | null>(null);
+  const [translating, setTranslating] = useState(false);
+  const [copiedQrLink, setCopiedQrLink] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+
+  const trackUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/track/${issue.complaint_code}`
+      : `/track/${issue.complaint_code}`;
+
+  const handleToggleFollow = async () => {
+    setFollowBusy(true);
+    setErr(null);
+    try {
+      if (issue.is_following) {
+        const res = await apiRequest<{ message: string }>(`/api/issues/${issue.id}/follow`, {
+          method: 'DELETE',
+        });
+        setMsg(res.message);
+      } else {
+        const res = await apiRequest<{ message: string }>(`/api/issues/${issue.id}/follow`, {
+          method: 'POST',
+        });
+        setMsg(res.message);
+      }
+      onUpdated?.();
+    } catch (e: any) {
+      setErr(e.message || 'Could not update follow status.');
+    } finally {
+      setFollowBusy(false);
+    }
+  };
+
+  const handleTranslateDesc = async (targetLang: LanguageCode) => {
+    if (targetLang === 'en') {
+      setTranslatedDesc(null);
+      return;
+    }
+    setTranslating(true);
+    try {
+      const res = await apiRequest<{ translated_text: string; disclosure: string }>('/api/translate', {
+        method: 'POST',
+        body: JSON.stringify({ text: issue.description, target_language: targetLang }),
+      });
+      setTranslatedDesc({ text: res.translated_text, disclosure: res.disclosure });
+    } catch {
+      setTranslatedDesc({
+        text: issue.description,
+        disclosure: 'Translation service unavailable; showing original text.',
+      });
+    } finally {
+      setTranslating(false);
+    }
+  };
+
+  const handleDownloadQr = () => {
+    const svgEl = document.getElementById(`qr-svg-${issue.id}`);
+    if (!svgEl) return;
+    const blob = new Blob([svgEl.outerHTML], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${issue.complaint_code}-tracking-qr.svg`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const beforeEvidence = issue.evidence_items.filter(
     (e) => e.evidence_type === 'before' || e.evidence_type === 'supporting' || e.evidence_type === 'verification'
@@ -154,6 +232,31 @@ export const IssueDetailModal: React.FC<IssueDetailModalProps> = ({
                 <RefreshCw className="w-3 h-3" /> Recurring ({issue.reopened_count}x reopened)
               </span>
             )}
+            {latestWo?.deadline && (
+              <DeadlineBadge deadline={latestWo.deadline} workOrderStatus={latestWo.status} />
+            )}
+            {role === 'citizen' && issue.verification_status === 'Verified' && (
+              <button
+                type="button"
+                disabled={followBusy}
+                onClick={handleToggleFollow}
+                className={`ml-auto inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border transition ${
+                  issue.is_following
+                    ? 'bg-teal-deep text-sand-ivory border-teal-deep'
+                    : 'bg-white text-teal-deep border-teal-primary/40 hover:bg-teal-mist'
+                }`}
+              >
+                {issue.is_following ? (
+                  <>
+                    <BellRing className="w-3.5 h-3.5" /> Following ({issue.follower_count ?? 1})
+                  </>
+                ) : (
+                  <>
+                    <BellPlus className="w-3.5 h-3.5" /> Follow Issue ({issue.follower_count ?? 0})
+                  </>
+                )}
+              </button>
+            )}
           </div>
 
           {/* Abuse / Suspicious Flags */}
@@ -177,6 +280,43 @@ export const IssueDetailModal: React.FC<IssueDetailModalProps> = ({
                 Issue Overview & Location
               </h3>
               <p className="text-sm text-civic-text leading-relaxed">{issue.description}</p>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1 text-[11px] text-civic-muted">
+                  <Languages className="w-3.5 h-3.5 text-teal-primary" /> Translate:
+                </span>
+                {(['kn', 'hi'] as LanguageCode[]).map((lc) => (
+                  <button
+                    key={lc}
+                    type="button"
+                    disabled={translating}
+                    onClick={() => handleTranslateDesc(lc)}
+                    className={`px-2.5 py-0.5 rounded-lg text-[11px] font-semibold border transition ${
+                      language === lc
+                        ? 'bg-teal-mist border-teal-primary/40 text-teal-deep'
+                        : 'bg-sand-ivory border-sand-base text-civic-text hover:bg-sand-light'
+                    }`}
+                  >
+                    {lc === 'kn' ? 'ಕನ್ನಡ' : 'हिन्दी'}
+                  </button>
+                ))}
+                {translatedDesc && (
+                  <button
+                    type="button"
+                    onClick={() => setTranslatedDesc(null)}
+                    className="text-[11px] text-teal-primary underline"
+                  >
+                    Original
+                  </button>
+                )}
+              </div>
+
+              {translatedDesc && (
+                <div className="p-3 rounded-xl bg-teal-mist/50 border border-teal-primary/20 text-xs space-y-1">
+                  <p className="text-teal-deep font-medium">{translatedDesc.text}</p>
+                  <p className="text-[10px] text-civic-muted">{translatedDesc.disclosure}</p>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-3 text-xs bg-sand-ivory p-3.5 rounded-xl">
                 <div>
@@ -236,6 +376,47 @@ export const IssueDetailModal: React.FC<IssueDetailModalProps> = ({
                         {am.name} ({am.distance_meters}m · {am.amenity_type})
                       </span>
                     ))}
+                  </div>
+                </div>
+              )}
+
+              {issue.verification_status === 'Verified' && (
+                <div className="p-3.5 rounded-2xl bg-sand-ivory border border-sand-base/80 flex flex-wrap items-center gap-4">
+                  <QRCodeSVG id={`qr-svg-${issue.id}`} value={trackUrl} size={96} />
+                  <div className="flex-1 min-w-[160px] space-y-1.5">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-teal-deep">
+                      <QrCode className="w-4 h-4 text-teal-primary" /> Public QR Issue Tracker
+                    </div>
+                    <p className="text-[11px] text-civic-muted">
+                      Scan to view sanitized public progress for {issue.complaint_code} (no personal info or exact GPS exposed).
+                    </p>
+                    <div className="flex flex-wrap gap-2 pt-0.5">
+                      <Link
+                        to={`/track/${issue.complaint_code}`}
+                        onClick={onClose}
+                        className="px-2.5 py-1 rounded-lg bg-teal-deep text-sand-ivory text-[11px] font-semibold inline-flex items-center gap-1"
+                      >
+                        Open Tracking Page <ExternalLink className="w-3 h-3" />
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(trackUrl);
+                          setCopiedQrLink(true);
+                          window.setTimeout(() => setCopiedQrLink(false), 2000);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-white border border-sand-base text-civic-text text-[11px] font-semibold inline-flex items-center gap-1"
+                      >
+                        <Copy className="w-3 h-3" /> {copiedQrLink ? 'Copied!' : 'Copy Link'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleDownloadQr}
+                        className="px-2.5 py-1 rounded-lg bg-white border border-sand-base text-civic-text text-[11px] font-semibold inline-flex items-center gap-1"
+                      >
+                        <Download className="w-3 h-3" /> SVG
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}

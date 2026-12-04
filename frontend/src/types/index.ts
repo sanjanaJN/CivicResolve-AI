@@ -146,6 +146,8 @@ export interface CivicIssueSummary {
   thumbnail_url?: string | null;
   after_thumbnail_url?: string | null;
   evidence_count: number;
+  follower_count?: number;
+  is_following?: boolean;
   distance_meters?: number;
   work_order?: {
     id: string;
@@ -154,6 +156,10 @@ export interface CivicIssueSummary {
     urgency: string;
     deadline?: string | null;
     assigned_worker_name?: string | null;
+    deadline_status?: 'none' | 'completed' | 'overdue' | 'approaching' | 'on_track';
+    remaining_seconds?: number | null;
+    is_overdue?: boolean;
+    is_approaching?: boolean;
   } | null;
   reporter?: {
     id: string;
@@ -188,6 +194,10 @@ export interface CivicIssueDetail extends CivicIssueSummary {
     department_name?: string | null;
     created_at: string;
     completed_at?: string | null;
+    deadline_status?: 'none' | 'completed' | 'overdue' | 'approaching' | 'on_track';
+    remaining_seconds?: number | null;
+    is_overdue?: boolean;
+    is_approaching?: boolean;
   }[];
   status_history: {
     id: string;
@@ -244,6 +254,10 @@ export interface WorkerWorkOrder {
   } | null;
   created_at?: string | null;
   completed_at?: string | null;
+  deadline_status?: 'none' | 'completed' | 'overdue' | 'approaching' | 'on_track';
+  remaining_seconds?: number | null;
+  is_overdue?: boolean;
+  is_approaching?: boolean;
   issue: {
     id: string;
     complaint_code: string;
@@ -271,4 +285,99 @@ export interface NotificationItem {
   message: string;
   is_read: boolean;
   created_at: string;
+}
+
+export interface DeadlineAlertItem {
+  work_order_id: string;
+  work_order_code: string;
+  work_order_status: string;
+  urgency: string;
+  deadline: string;
+  issue_id: string;
+  complaint_code: string;
+  title: string;
+  ward: string;
+  assigned_worker_name?: string | null;
+  deadline_status: 'overdue' | 'approaching' | 'on_track' | 'completed' | 'none';
+  remaining_seconds: number | null;
+  is_overdue: boolean;
+  is_approaching: boolean;
+}
+
+export interface DailyPulseData {
+  selected_date: string;
+  ward: string;
+  available_wards: string[];
+  summary: {
+    new_reports: number;
+    resolved_reports: number;
+    critical_issues: number;
+    pending_complaints: number;
+    total_matching_issues: number;
+  };
+  daily_trend: {
+    date: string;
+    label: string;
+    new_reports: number;
+    resolved_reports: number;
+  }[];
+  by_category_on_date: { category: string; count: number }[];
+  by_ward_snapshot: { ward: string; new_reports: number; pending: number }[];
+}
+
+export interface AskCivicAIResponse {
+  answer: string;
+  mode: 'gemini_civic_ai' | 'data_driven_fallback' | string;
+  is_ai_generated: boolean;
+  disclosure: string;
+  highlights: Record<string, any>[];
+  metrics_snapshot: {
+    total_master_issues: number;
+    unresolved_total: number;
+    unresolved_critical_count: number;
+    overdue_count: number;
+  };
+}
+
+export interface PublicTrackIssue {
+  id: string;
+  complaint_code: string;
+  title: string;
+  description: string;
+  category: string;
+  subcategory?: string | null;
+  severity: string;
+  status: string;
+  verification_status: string;
+  ward: string;
+  area_summary: string;
+  department?: { code: string; name: string } | null;
+  supporting_count: number;
+  follower_count: number;
+  progress_percent: number;
+  lifecycle_steps: { label: string; completed: boolean; active: boolean }[];
+  priority?: { priority_level: string; total_score: number } | null;
+  estimated_resolution_at?: string | null;
+  created_at: string;
+  updated_at: string;
+  resolved_at?: string | null;
+  before_thumbnail_url?: string | null;
+  after_thumbnail_url?: string | null;
+  work_order?: {
+    work_order_code: string;
+    status: string;
+    deadline?: string | null;
+    deadline_status: string;
+    remaining_seconds: number | null;
+    is_overdue: boolean;
+    is_approaching: boolean;
+  } | null;
+  status_history: {
+    id: string;
+    to_status: string;
+    changed_by_role: string;
+    note?: string | null;
+    changed_at: string;
+  }[];
+  privacy_notice: string;
 }

@@ -11,6 +11,7 @@ from sqlalchemy import (
     JSON,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -157,6 +158,9 @@ class CivicIssue(Base):
         back_populates="issue", cascade="all, delete-orphan", order_by="StatusHistory.changed_at"
     )
     feedback_items: Mapped[list["Feedback"]] = relationship(
+        back_populates="issue", cascade="all, delete-orphan"
+    )
+    followers: Mapped[list["IssueFollower"]] = relationship(
         back_populates="issue", cascade="all, delete-orphan"
     )
 
@@ -357,3 +361,16 @@ class DatasetSource(Base):
     record_count: Mapped[int] = mapped_column(Integer, default=0)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     retrieved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class IssueFollower(Base):
+    __tablename__ = "issue_followers"
+    __table_args__ = (UniqueConstraint("issue_id", "user_id", name="uq_issue_follower"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("FLW-"))
+    issue_id: Mapped[str] = mapped_column(ForeignKey("civic_issues.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    issue: Mapped["CivicIssue"] = relationship(back_populates="followers")
+    user: Mapped["User"] = relationship()

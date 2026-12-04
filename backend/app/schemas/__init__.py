@@ -96,3 +96,12 @@ class OverpassFetchRequest(BaseModel):
 class GenericMessage(BaseModel):
     message: str
     data: Optional[dict[str, Any]] = None
+
+
+class AskCivicAIRequest(BaseModel):
+    question: str = Field(..., min_length=2, max_length=500)
+
+
+class TranslateRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=2000)
+    target_language: str = Field("en", pattern="^(en|kn|hi)$")

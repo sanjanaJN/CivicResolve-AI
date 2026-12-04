@@ -3,8 +3,10 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import Department, GeographicReferenceData, Notification, User
+from app.schemas import TranslateRequest
 from app.services.ai_vision import CIVIC_CATEGORIES
 from app.services.auth import get_current_user
+from app.services.civic_assistant import translate_civic_text
 
 router = APIRouter(prefix="/api", tags=["Common & Geo"])
 
@@ -100,6 +102,11 @@ def mark_notification_read(
     return {"ok": True}
 
 
+@router.post("/translate")
+def translate_text_endpoint(payload: TranslateRequest):
+    return translate_civic_text(payload.text, payload.target_language)
+
+
 @router.post("/notifications/read-all")
 def mark_all_notifications_read(
     db: Session = Depends(get_db),
@@ -112,3 +119,8 @@ def mark_all_notifications_read(
     )
     db.commit()
     return {"ok": True}
+
+
+@router.post("/translate")
+def translate_text_endpoint(payload: TranslateRequest):
+    return translate_civic_text(payload.text, payload.target_language)

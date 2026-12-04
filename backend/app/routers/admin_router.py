@@ -21,6 +21,7 @@ from app.models import (
     WorkerAssignment,
 )
 from app.schemas import (
+    AskCivicAIRequest,
     AssignWorkerRequest,
     DatasetImportRequest,
     DuplicateResolutionRequest,
@@ -30,6 +31,12 @@ from app.schemas import (
     VerifyIssueRequest,
 )
 from app.services.auth import require_roles
+from app.services.civic_assistant import (
+    answer_civic_ai_question,
+    compute_daily_pulse,
+    compute_deadline_info,
+    notify_issue_followers,
+)
 from app.services.dataset_ingest import fetch_overpass_bengaluru, import_dataset
 from app.services.intelligence import recommend_workers_for_issue
 from app.services.priority_engine import calculate_priority
@@ -257,6 +264,13 @@ def verify_or_reject_issue(
                 message=note,
             )
         )
+    notify_issue_followers(
+        db,
+        issue,
+        title=f"Followed Issue {issue.complaint_code}: {issue.status}",
+        message=note,
+        exclude_user_ids={issue.reporter_id} if issue.reporter_id else None,
+    )
     db.commit()
     db.refresh(issue)
     return {"message": f"Issue {payload.decision}d.", "issue": serialize_issue_detail(db, issue, include_private=True)}
@@ -396,6 +410,13 @@ def assign_worker(
                 message=f"Assigned to {worker.full_name}; target resolution within {payload.deadline_hours}h.",
             )
         )
+    notify_issue_followers(
+        db,
+        issue,
+        title=f"Followed Issue {issue.complaint_code}: Worker Assigned",
+        message=f"Field crew ({worker.full_name}) assigned; target deadline {payload.deadline_hours}h.",
+        exclude_user_ids={issue.reporter_id} if issue.reporter_id else None,
+    )
     db.commit()
     db.refresh(issue)
     return {"message": f"Assigned {wo_code} to {worker.full_name}.", "issue": serialize_issue_detail(db, issue, include_private=True)}
@@ -449,6 +470,13 @@ def review_completion(
                 message=note,
             )
         )
+    notify_issue_followers(
+        db,
+        issue,
+        title=f"Followed Issue {issue.complaint_code}: {issue.status}",
+        message=note,
+        exclude_user_ids={issue.reporter_id} if issue.reporter_id else None,
+    )
     db.commit()
     db.refresh(issue)
     return {"message": f"Completion review: {issue.status}.", "issue": serialize_issue_detail(db, issue, include_private=True)}
@@ -619,3 +647,75 @@ def fetch_overpass_endpoint(
         return fetch_overpass_bengaluru(db, amenity_type=payload.amenity_type, limit=payload.limit)
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/ask-ai")
+def ask_civic_ai_endpoint(
+    payload: AskCivicAIRequest,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_roles("admin")),
+):
+    return answer_civic_ai_question(db, payload.question)
+
+
+@router.get("/daily-pulse")
+def daily_pulse_endpoint(
+    date: Optional[str] = None,
+    ward: Optional[str] = None,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_roles("admin")),
+):
+    return compute_daily_pulse(db, target_date_str=date, ward=ward)
+
+
+@router.get("/deadline-alerts")
+def deadline_alerts_endpoint(
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_roles("admin")),
+):
+    orders = (
+        db.query(WorkOrder)
+        .filter(WorkOrder.status.notin_(["Completed", "Verified"]))
+        .all()
+    )
+    alerts = []
+    overdue_count = 0
+    approaching_count = 0
+    for wo in orders:
+        if not wo.deadline or not wo.issue:
+            continue
+        dl_info = compute_deadline_info(wo.deadline, wo.status)
+        if dl_info["is_overdue"]:
+            overdue_count += 1
+        elif dl_info["is_approaching"]:
+            approaching_count += 1
+        alerts.append(
+            {
+                "work_order_id": wo.id,
+                "work_order_code": wo.work_order_code,
+                "work_order_status": wo.status,
+                "urgency": wo.urgency,
+                "deadline": (
+                    wo.deadline.replace(tzinfo=timezone.utc).isoformat()
+                    if wo.deadline.tzinfo is None
+                    else wo.deadline.isoformat()
+                ),
+                "issue_id": wo.issue.id,
+                "complaint_code": wo.issue.complaint_code,
+                "title": wo.issue.title,
+                "ward": wo.issue.ward,
+                "assigned_worker_name": wo.assigned_worker.full_name if wo.assigned_worker else None,
+                **dl_info,
+            }
+        )
+    alerts.sort(
+        key=lambda a: (
+            0 if a["is_overdue"] else (1 if a["is_approaching"] else 2),
+            a["remaining_seconds"] if a["remaining_seconds"] is not None else 10**9,
+        )
+    )
+    return {
+        "overdue_count": overdue_count,
+        "approaching_count": approaching_count,
+        "items": alerts,
+    }

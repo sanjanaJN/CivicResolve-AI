@@ -8,6 +8,7 @@ from app.models.models import (
     Feedback,
     GeographicReferenceData,
     IssueEvidence,
+    IssueFollower,
     Notification,
     PriorityAssessment,
     StatusHistory,
@@ -34,4 +35,5 @@ __all__ = [
     "Feedback",
     "GeographicReferenceData",
     "DatasetSource",
+    "IssueFollower",
 ]

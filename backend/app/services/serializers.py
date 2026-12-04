@@ -11,6 +11,7 @@ from app.models import (
     User,
     WorkOrder,
 )
+from app.services.civic_assistant import compute_deadline_info
 from app.services.geo import build_navigation_url, find_nearby_amenities
 from app.services.intelligence import evaluate_evidence_freshness
 
@@ -44,6 +45,7 @@ def serialize_issue_summary(
     db: Session,
     issue: CivicIssue,
     include_reporter: bool = False,
+    current_user_id: Optional[str] = None,
 ) -> dict:
     latest_priority: Optional[PriorityAssessment] = (
         issue.priority_assessments[0] if issue.priority_assessments else None
@@ -112,6 +114,12 @@ def serialize_issue_summary(
         "thumbnail_url": before_imgs[0].image_url if before_imgs else None,
         "after_thumbnail_url": after_imgs[-1].image_url if after_imgs else None,
         "evidence_count": len(issue.evidence_items),
+        "follower_count": len(issue.followers),
+        "is_following": (
+            any(f.user_id == current_user_id for f in issue.followers)
+            if current_user_id
+            else False
+        ),
         "work_order": (
             {
                 "id": latest_wo.id,
@@ -122,6 +130,7 @@ def serialize_issue_summary(
                 "assigned_worker_name": (
                     latest_wo.assigned_worker.full_name if latest_wo.assigned_worker else None
                 ),
+                **compute_deadline_info(latest_wo.deadline, latest_wo.status),
             }
             if latest_wo
             else None
@@ -141,8 +150,11 @@ def serialize_issue_detail(
     db: Session,
     issue: CivicIssue,
     include_private: bool = False,
+    current_user_id: Optional[str] = None,
 ) -> dict:
-    base = serialize_issue_summary(db, issue, include_reporter=include_private)
+    base = serialize_issue_summary(
+        db, issue, include_reporter=include_private, current_user_id=current_user_id
+    )
     latest_priority = issue.priority_assessments[0] if issue.priority_assessments else None
     latest_analysis = issue.ai_analyses[-1] if issue.ai_analyses else None
 
@@ -262,6 +274,7 @@ def serialize_issue_detail(
                     "department_name": wo.department.name if wo.department else None,
                     "created_at": _iso(wo.created_at),
                     "completed_at": _iso(wo.completed_at),
+                    **compute_deadline_info(wo.deadline, wo.status),
                 }
                 for wo in issue.work_orders
             ],
@@ -299,3 +312,113 @@ def serialize_issue_detail(
         }
     )
     return base
+
+
+_LIFECYCLE_STAGES = [
+    ("Reported", 15),
+    ("Government Verified", 35),
+    ("Worker Assigned", 55),
+    ("In Progress", 75),
+    ("Completion Evidence Submitted", 90),
+    ("Resolved", 100),
+]
+
+
+def serialize_public_track_issue(issue: CivicIssue) -> dict:
+    """Sanitized public tracking payload for QR code scans — no PII or exact coordinates."""
+    latest_priority = issue.priority_assessments[0] if issue.priority_assessments else None
+    latest_wo = issue.work_orders[0] if issue.work_orders else None
+    before_imgs = [e for e in issue.evidence_items if e.evidence_type in ("before", "supporting")]
+    after_imgs = [e for e in issue.evidence_items if e.evidence_type == "after"]
+
+    status_to_pct = {
+        "Reported": 15,
+        "AI Analyzed": 20,
+        "Duplicate Checked": 25,
+        "Priority Assigned": 30,
+        "Government Verified": 40,
+        "Worker Assigned": 55,
+        "In Progress": 75,
+        "Completion Evidence Submitted": 90,
+        "Government/Citizen Verified": 95,
+        "Resolved": 100,
+        "Reopened": 50,
+    }
+    progress_pct = status_to_pct.get(issue.status, 25)
+    stage_order = {
+        "Reported": 1,
+        "AI Analyzed": 1,
+        "Duplicate Checked": 1,
+        "Priority Assigned": 1,
+        "Government Verified": 2,
+        "Worker Assigned": 3,
+        "In Progress": 4,
+        "Completion Evidence Submitted": 5,
+        "Government/Citizen Verified": 5,
+        "Resolved": 6,
+        "Reopened": 3,
+    }
+    current_stage = stage_order.get(issue.status, 1)
+
+    dl_info = compute_deadline_info(latest_wo.deadline, latest_wo.status) if latest_wo else None
+
+    return {
+        "id": issue.id,
+        "complaint_code": issue.complaint_code,
+        "title": issue.title,
+        "description": issue.description,
+        "category": issue.category,
+        "subcategory": issue.subcategory,
+        "severity": issue.severity,
+        "status": issue.status,
+        "verification_status": issue.verification_status,
+        "ward": issue.ward,
+        "area_summary": f"{issue.ward}, Bengaluru",
+        "department": (
+            {"code": issue.department.code, "name": issue.department.name}
+            if issue.department
+            else None
+        ),
+        "supporting_count": issue.supporting_count,
+        "follower_count": len(issue.followers),
+        "progress_percent": progress_pct,
+        "lifecycle_steps": [
+            {"label": label, "completed": idx <= current_stage, "active": idx == current_stage}
+            for idx, (label, _) in enumerate(_LIFECYCLE_STAGES, start=1)
+        ],
+        "priority": (
+            {
+                "priority_level": latest_priority.priority_level,
+                "total_score": latest_priority.total_score,
+            }
+            if latest_priority
+            else None
+        ),
+        "estimated_resolution_at": _iso(issue.estimated_resolution_at),
+        "created_at": _iso(issue.created_at),
+        "updated_at": _iso(issue.updated_at),
+        "resolved_at": _iso(issue.resolved_at),
+        "before_thumbnail_url": before_imgs[0].image_url if before_imgs else None,
+        "after_thumbnail_url": after_imgs[-1].image_url if after_imgs else None,
+        "work_order": (
+            {
+                "work_order_code": latest_wo.work_order_code,
+                "status": latest_wo.status,
+                "deadline": _iso(latest_wo.deadline),
+                **dl_info,
+            }
+            if latest_wo and dl_info
+            else None
+        ),
+        "status_history": [
+            {
+                "id": h.id,
+                "to_status": h.to_status,
+                "changed_by_role": h.changed_by_role,
+                "note": h.note,
+                "changed_at": _iso(h.changed_at),
+            }
+            for h in issue.status_history
+        ],
+        "privacy_notice": "Public QR tracking view: exact GPS coordinates and reporter personal details are withheld.",
+    }

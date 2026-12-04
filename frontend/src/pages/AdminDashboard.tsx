@@ -1,8 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  Activity,
   AlertOctagon,
+  AlertTriangle,
   BarChart3,
+  Bot,
+  CalendarDays,
   CheckCircle2,
   Clock,
   Database,
@@ -10,8 +14,10 @@ import {
   Flame,
   Layers,
   RefreshCw,
+  Send,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Upload,
   UserCheck,
 } from 'lucide-react';
@@ -26,8 +32,10 @@ import {
   YAxis,
 } from 'recharts';
 import { CivicMap } from '../components/CivicMap';
+import { DeadlineBadge } from '../components/DeadlineBadge';
 import { IssueDetailModal } from '../components/IssueDetailModal';
 import {
+  EmptyState,
   FlagAlertBadge,
   FreshnessBadge,
   MetricCard,
@@ -39,20 +47,42 @@ import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../services/api';
 import {
   AmenityItem,
+  AskCivicAIResponse,
   CivicIssueDetail,
   CivicIssueSummary,
+  DailyPulseData,
+  DeadlineAlertItem,
   WorkerRecommendation,
 } from '../types';
 
 export const AdminDashboard: React.FC = () => {
   const { user } = useAuth();
-  const [tab, setTab] = useState<'triage' | 'duplicates' | 'analytics' | 'datasets'>('triage');
+  const [tab, setTab] = useState<'triage' | 'pulse' | 'duplicates' | 'analytics' | 'datasets'>('triage');
   const [overview, setOverview] = useState<any>(null);
   const [issues, setIssues] = useState<CivicIssueSummary[]>([]);
   const [amenities, setAmenities] = useState<AmenityItem[]>([]);
   const [analytics, setAnalytics] = useState<any>(null);
   const [recurring, setRecurring] = useState<any[]>([]);
   const [datasets, setDatasets] = useState<any[]>([]);
+
+  // Feature 5: Deadline Alerts
+  const [deadlineAlerts, setDeadlineAlerts] = useState<{
+    overdue_count: number;
+    approaching_count: number;
+    items: DeadlineAlertItem[];
+  }>({ overdue_count: 0, approaching_count: 0, items: [] });
+
+  // Feature 6: Ask Civic AI
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiQuestion, setAiQuestion] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiReply, setAiReply] = useState<AskCivicAIResponse | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+
+  // Feature 8: Daily Civic Pulse
+  const [pulseDate, setPulseDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [pulseWard, setPulseWard] = useState('');
+  const [pulseData, setPulseData] = useState<DailyPulseData | null>(null);
 
   // Filters
   const [catFilter, setCatFilter] = useState('');
@@ -99,13 +129,21 @@ export const AdminDashboard: React.FC = () => {
     if (tierFilter) params.set('data_source_tier', tierFilter);
     if (flaggedOnly) params.set('flagged_only', 'true');
 
-    const [ov, iss, am, an, rec, ds] = await Promise.all([
+    const pulseParams = new URLSearchParams();
+    if (pulseDate) pulseParams.set('date', pulseDate);
+    if (pulseWard) pulseParams.set('ward', pulseWard);
+
+    const [ov, iss, am, an, rec, ds, dl, pulse] = await Promise.all([
       apiRequest('/api/admin/overview'),
       apiRequest<{ items: CivicIssueSummary[] }>(`/api/issues?${params.toString()}`),
       apiRequest<{ items: AmenityItem[] }>('/api/geo/amenities'),
       apiRequest('/api/admin/analytics'),
       apiRequest<{ items: any[] }>('/api/admin/recurring-hotspots'),
       apiRequest<{ items: any[] }>('/api/admin/datasets'),
+      apiRequest<{ overdue_count: number; approaching_count: number; items: DeadlineAlertItem[] }>(
+        '/api/admin/deadline-alerts'
+      ),
+      apiRequest<DailyPulseData>(`/api/admin/daily-pulse?${pulseParams.toString()}`),
     ]);
     setOverview(ov);
     setIssues(iss.items);
@@ -113,11 +151,32 @@ export const AdminDashboard: React.FC = () => {
     setAnalytics(an);
     setRecurring(rec.items);
     setDatasets(ds.items);
+    setDeadlineAlerts(dl);
+    setPulseData(pulse);
   };
 
   useEffect(() => {
     loadAll();
-  }, [user, catFilter, wardFilter, sevFilter, statusFilter, tierFilter, flaggedOnly]);
+  }, [user, catFilter, wardFilter, sevFilter, statusFilter, tierFilter, flaggedOnly, pulseDate, pulseWard]);
+
+  const handleAskCivicAi = async (questionText?: string) => {
+    const q = (questionText ?? aiQuestion).trim();
+    if (!q) return;
+    setAiQuestion(q);
+    setAiLoading(true);
+    setAiError(null);
+    try {
+      const res = await apiRequest<AskCivicAIResponse>('/api/admin/ask-ai', {
+        method: 'POST',
+        body: JSON.stringify({ question: q }),
+      });
+      setAiReply(res);
+    } catch (err: any) {
+      setAiError(err.message || 'Could not query Civic AI assistant.');
+    } finally {
+      setAiLoading(false);
+    }
+  };
 
   if (!user || user.role !== 'admin') {
     return (
@@ -305,6 +364,7 @@ export const AdminDashboard: React.FC = () => {
           <div className="flex flex-wrap gap-2">
             {[
               ['triage', 'Map & Triage'],
+              ['pulse', 'Daily Civic Pulse'],
               ['duplicates', 'Clusters, Stale & Recurring'],
               ['analytics', 'Analytics & Departments'],
               ['datasets', 'Dataset Ingestion'],
@@ -321,6 +381,16 @@ export const AdminDashboard: React.FC = () => {
                 {label}
               </button>
             ))}
+            <button
+              onClick={() => setAiOpen(!aiOpen)}
+              className={`px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition border ${
+                aiOpen
+                  ? 'bg-sand-ivory text-teal-deep border-sand-ivory'
+                  : 'bg-white/15 text-sand-ivory border-white/25 hover:bg-white/25'
+              }`}
+            >
+              <Bot className="w-3.5 h-3.5" /> Ask Civic AI
+            </button>
             <button
               onClick={handleExportCsv}
               className="px-4 py-2 rounded-xl text-xs font-semibold bg-teal-primary text-white hover:bg-teal-soft inline-flex items-center gap-1.5"
@@ -347,6 +417,149 @@ export const AdminDashboard: React.FC = () => {
             <MetricCard label="High-Priority" value={overview.high_priority_issues} accent="terracotta" />
             <MetricCard label="Assigned Tasks" value={overview.assigned_tasks} accent="teal" />
             <MetricCard label="Resolved Issues" value={overview.resolved_issues} accent="deep" />
+          </div>
+        )}
+
+        {/* Feature 6: Compact Ask Civic AI Assistant */}
+        {aiOpen && (
+          <div className="bg-white rounded-3xl border-2 border-teal-primary/30 shadow-civic p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-teal-deep text-sand-ivory flex items-center justify-center">
+                  <Bot className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="font-bold text-teal-deep text-sm">Ask Civic AI — Operations Assistant</h2>
+                  <p className="text-[11px] text-civic-muted">
+                    Answers grounded strictly in live CivicResolve database records
+                  </p>
+                </div>
+              </div>
+              {aiReply && (
+                <span
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                    aiReply.is_ai_generated
+                      ? 'bg-teal-mist text-teal-deep border-teal-primary/30'
+                      : 'bg-sand-warm text-civic-text border-sand-base'
+                  }`}
+                >
+                  {aiReply.is_ai_generated ? 'Gemini Civic AI' : 'Data-Driven Query Fallback'}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {[
+                'Which area has the most pending complaints?',
+                'How many critical issues are unresolved?',
+                'Which department has the highest workload?',
+                'Which issues are overdue?',
+              ].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => handleAskCivicAi(preset)}
+                  className="px-3 py-1.5 rounded-xl bg-sand-ivory hover:bg-sand-light border border-sand-base text-xs font-medium text-teal-deep transition"
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleAskCivicAi();
+              }}
+              className="flex gap-2"
+            >
+              <input
+                value={aiQuestion}
+                onChange={(e) => setAiQuestion(e.target.value)}
+                placeholder="Ask about pending wards, critical backlog, department load, or overdue work orders..."
+                className="flex-1 rounded-xl border border-sand-base bg-sand-ivory/50 px-3.5 py-2 text-xs"
+              />
+              <button
+                type="submit"
+                disabled={aiLoading || !aiQuestion.trim()}
+                className="px-4 py-2 rounded-xl bg-teal-deep text-sand-ivory text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-teal-primary disabled:opacity-50"
+              >
+                <Send className="w-3.5 h-3.5" /> {aiLoading ? 'Querying...' : 'Ask'}
+              </button>
+            </form>
+
+            {aiError && (
+              <p className="text-xs text-civic-terracottaDark bg-civic-terracotta/10 p-2.5 rounded-xl">
+                {aiError}
+              </p>
+            )}
+
+            {aiReply && (
+              <div className="rounded-2xl bg-sand-ivory border border-sand-base/70 p-4 space-y-2">
+                <p className="text-sm text-teal-deep font-medium leading-relaxed">{aiReply.answer}</p>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-sand-light text-[11px] text-civic-muted">
+                  <span>{aiReply.disclosure}</span>
+                  <span className="font-mono">
+                    Snapshot: {aiReply.metrics_snapshot.unresolved_total} unresolved ·{' '}
+                    {aiReply.metrics_snapshot.unresolved_critical_count} critical ·{' '}
+                    {aiReply.metrics_snapshot.overdue_count} overdue
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Feature 5: Prominent Overdue & Approaching Deadlines Alert Panel */}
+        {(deadlineAlerts.overdue_count > 0 || deadlineAlerts.approaching_count > 0) && (
+          <div className="rounded-3xl border-2 border-civic-terracotta/40 bg-white shadow-card p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-5 h-5 text-civic-terracottaDark" />
+                <h2 className="font-bold text-teal-deep text-sm">
+                  Work Order Deadline Alerts
+                </h2>
+              </div>
+              <div className="flex items-center gap-2 text-xs">
+                <span className="px-2.5 py-0.5 rounded-full font-bold bg-civic-terracotta/15 text-civic-terracottaDark">
+                  {deadlineAlerts.overdue_count} Overdue
+                </span>
+                <span className="px-2.5 py-0.5 rounded-full font-bold bg-amber-100 text-amber-950">
+                  {deadlineAlerts.approaching_count} Approaching (&lt;12h)
+                </span>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {deadlineAlerts.items
+                .filter((a) => a.is_overdue || a.is_approaching)
+                .slice(0, 6)
+                .map((item) => (
+                  <div
+                    key={item.work_order_id}
+                    onClick={() => openIssueDetail(item.issue_id)}
+                    className={`p-3 rounded-2xl border cursor-pointer transition hover:shadow-card space-y-1.5 ${
+                      item.is_overdue
+                        ? 'bg-civic-terracotta/10 border-civic-terracotta/40'
+                        : 'bg-amber-50 border-amber-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-mono font-bold text-teal-deep">
+                        {item.work_order_code} · {item.complaint_code}
+                      </span>
+                      <DeadlineBadge
+                        compact
+                        deadline={item.deadline}
+                        workOrderStatus={item.work_order_status}
+                      />
+                    </div>
+                    <p className="font-bold text-xs text-civic-text truncate">{item.title}</p>
+                    <p className="text-[11px] text-civic-muted">
+                      {item.ward} · Crew: {item.assigned_worker_name || 'Unassigned'}
+                    </p>
+                  </div>
+                ))}
+            </div>
           </div>
         )}
 
@@ -530,11 +743,18 @@ export const AdminDashboard: React.FC = () => {
                         <td className="px-4 py-3 font-semibold">{iss.supporting_count}</td>
                         <td className="px-4 py-3">
                           {iss.work_order ? (
-                            <div>
-                              <span className="font-semibold text-teal-deep">
+                            <div className="space-y-1">
+                              <span className="font-semibold text-teal-deep block">
                                 {iss.work_order.assigned_worker_name || iss.work_order.work_order_code}
                               </span>
                               <div className="text-[11px] text-civic-muted">{iss.work_order.status}</div>
+                              {iss.work_order.deadline && (
+                                <DeadlineBadge
+                                  compact
+                                  deadline={iss.work_order.deadline}
+                                  workOrderStatus={iss.work_order.status}
+                                />
+                              )}
                             </div>
                           ) : (
                             <span className="text-civic-muted italic">Unassigned</span>
@@ -552,6 +772,118 @@ export const AdminDashboard: React.FC = () => {
               </div>
             </div>
           </>
+        )}
+
+        {tab === 'pulse' && pulseData && (
+          <div className="space-y-6">
+            {/* Daily Pulse Filter Bar */}
+            <div className="bg-white rounded-2xl p-4 border border-sand-light shadow-card flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-teal-mist text-teal-deep flex items-center justify-center">
+                  <Activity className="w-5 h-5 text-teal-primary" />
+                </div>
+                <div>
+                  <h2 className="font-bold text-teal-deep text-base">Daily Civic Pulse</h2>
+                  <p className="text-xs text-civic-muted">
+                    Daily operational summary computed from live database records
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <label className="inline-flex items-center gap-1.5 font-semibold text-civic-text">
+                  <CalendarDays className="w-4 h-4 text-teal-primary" />
+                  <input
+                    type="date"
+                    value={pulseDate}
+                    onChange={(e) => setPulseDate(e.target.value)}
+                    className="rounded-xl border border-sand-base bg-sand-ivory px-3 py-1.5 text-xs font-mono"
+                  />
+                </label>
+                <select
+                  value={pulseWard}
+                  onChange={(e) => setPulseWard(e.target.value)}
+                  className="rounded-xl border border-sand-base bg-sand-ivory px-3 py-1.5 text-xs font-medium"
+                >
+                  <option value="">All Bengaluru Wards</option>
+                  {pulseData.available_wards.map((w) => (
+                    <option key={w} value={w}>
+                      {w}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* 4 Daily Pulse KPI Cards */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <MetricCard
+                label={`New Reports (${pulseData.selected_date})`}
+                value={pulseData.summary.new_reports}
+                sublabel={pulseData.ward}
+                accent="teal"
+              />
+              <MetricCard
+                label={`Resolved Reports (${pulseData.selected_date})`}
+                value={pulseData.summary.resolved_reports}
+                sublabel="Verified closures on date"
+                accent="deep"
+              />
+              <MetricCard
+                label="Active Critical Issues"
+                value={pulseData.summary.critical_issues}
+                sublabel="Unresolved critical backlog"
+                accent="terracotta"
+              />
+              <MetricCard
+                label="Pending Complaints"
+                value={pulseData.summary.pending_complaints}
+                sublabel={`Of ${pulseData.summary.total_matching_issues} total in scope`}
+                accent="sand"
+              />
+            </div>
+
+            {/* Charts Row */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div className="bg-white rounded-3xl p-5 border border-sand-light shadow-card">
+                <h3 className="font-bold text-teal-deep text-sm mb-4 flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-teal-primary" /> 7-Day Civic Pulse (New vs Resolved)
+                </h3>
+                <ResponsiveContainer width="100%" height={260}>
+                  <BarChart data={pulseData.daily_trend}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E9DDC9" />
+                    <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
+                    <Tooltip />
+                    <Legend />
+                    <Bar dataKey="new_reports" fill="#C77B60" name="New Reports" radius={[6, 6, 0, 0]} />
+                    <Bar dataKey="resolved_reports" fill="#247A70" name="Resolved Reports" radius={[6, 6, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+
+              <div className="bg-white rounded-3xl p-5 border border-sand-light shadow-card space-y-4">
+                <h3 className="font-bold text-teal-deep text-sm">
+                  Category Breakdown on {pulseData.selected_date}
+                </h3>
+                {pulseData.by_category_on_date.length === 0 ? (
+                  <EmptyState
+                    title="No new complaints on this date"
+                    description="Adjust the date or ward filter above to inspect another day's intake."
+                  />
+                ) : (
+                  <ResponsiveContainer width="100%" height={240}>
+                    <BarChart data={pulseData.by_category_on_date}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E9DDC9" />
+                      <XAxis dataKey="category" tick={{ fontSize: 10 }} interval={0} angle={-15} textAnchor="end" height={55} />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
+                      <Tooltip />
+                      <Bar dataKey="count" fill="#174F4B" name="Reports" radius={[6, 6, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+            </div>
+          </div>
         )}
 
         {tab === 'duplicates' && (
