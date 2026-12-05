@@ -28,6 +28,9 @@ class Settings:
         ).split(",")
         if o.strip()
     ]
+    CORS_ORIGIN_REGEX: str = os.getenv(
+        "CORS_ORIGIN_REGEX", r"https://.*\.vercel\.app"
+    )
     UPLOAD_DIR: Path = Path(os.getenv("UPLOAD_DIR", str(BASE_DIR / "uploads")))
     MAX_UPLOAD_MB: int = int(os.getenv("MAX_UPLOAD_MB", "10"))
     STORAGE_BACKEND: str = os.getenv("STORAGE_BACKEND", "local")
