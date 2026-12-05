@@ -646,11 +646,13 @@ def submit_citizen_feedback(
 async def refresh_issue_evidence(
     issue_id: str,
     image: UploadFile = File(...),
-    latitude: float = Form(...),
-    longitude: float = Form(...),
-    caption: Optional[str] = Form("Fresh verification evidence"),
+    latitude: Optional[float] = Form(None),
+    longitude: Optional[float] = Form(None),
+    caption: Optional[str] = Form("Additional photographic evidence"),
+    evidence_type: str = Form("supporting"),
+    run_ai_analysis: bool = Form(True),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_roles("citizen", "admin")),
 ):
     issue = db.get(CivicIssue, issue_id)
     if not issue:
@@ -662,24 +664,55 @@ async def refresh_issue_evidence(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    safe_type = evidence_type if evidence_type in ("supporting", "verification") else "supporting"
+    ev_lat = latitude if latitude is not None else issue.latitude
+    ev_lng = longitude if longitude is not None else issue.longitude
+
     now = datetime.now(timezone.utc)
-    db.add(
-        IssueEvidence(
-            issue_id=issue.id,
-            uploader_id=current_user.id,
-            evidence_type="verification",
-            image_url=image_url,
-            image_sha256=fp.sha256,
-            image_phash=fp.phash,
-            image_embedding=fp.embedding,
-            latitude=latitude,
-            longitude=longitude,
-            caption=caption,
-            is_stale=False,
-            uploaded_at=now,
-            latest_verified_at=now,
-        )
+    ev = IssueEvidence(
+        issue_id=issue.id,
+        uploader_id=current_user.id,
+        evidence_type=safe_type,
+        image_url=image_url,
+        image_sha256=fp.sha256,
+        image_phash=fp.phash,
+        image_embedding=fp.embedding,
+        latitude=ev_lat,
+        longitude=ev_lng,
+        caption=(caption or "").strip() or "Additional photographic evidence",
+        is_stale=False,
+        uploaded_at=now,
+        latest_verified_at=now,
     )
+    db.add(ev)
+    db.flush()
+
+    if run_ai_analysis:
+        analyzer = get_vision_analyzer()
+        analysis = analyzer.analyze(
+            raw_bytes,
+            fp,
+            user_hint_category=issue.category,
+            user_notes=caption or issue.description,
+        )
+        db.add(
+            AIAnalysisResult(
+                issue_id=issue.id,
+                evidence_id=ev.id,
+                detected_category=analysis.detected_category,
+                detected_subcategory=analysis.detected_subcategory,
+                visible_problem=analysis.visible_problem,
+                estimated_severity=analysis.estimated_severity,
+                confidence_score=analysis.confidence_score,
+                generated_description=analysis.generated_description,
+                recommended_action=analysis.recommended_action,
+                adapter_name=analysis.adapter_name,
+                is_simulated=analysis.is_simulated,
+                model_disclosure=analysis.model_disclosure,
+                raw_signals=analysis.raw_signals,
+            )
+        )
+
     issue.evidence_freshness_status = "Fresh"
     issue.latest_verified_at = now
     db.add(
@@ -689,12 +722,21 @@ async def refresh_issue_evidence(
             to_status=issue.status,
             changed_by_id=current_user.id,
             changed_by_role=current_user.role,
-            note="Fresh photographic evidence uploaded; issue freshness restored.",
+            note="New photographic evidence added and analyzed.",
         )
+    )
+    notify_issue_followers(
+        db,
+        issue,
+        title=f"New Photo Added ({issue.complaint_code})",
+        message="Additional photographic evidence was uploaded and analyzed.",
+        exclude_user_ids={current_user.id},
     )
     db.commit()
     db.refresh(issue)
     return {
-        "message": "Fresh evidence recorded.",
-        "issue": serialize_issue_detail(db, issue, include_private=True),
+        "message": "Photo added and AI analysis updated.",
+        "issue": serialize_issue_detail(
+            db, issue, include_private=True, current_user_id=current_user.id
+        ),
     }

@@ -393,3 +393,20 @@ def test_deadline_alerts_ask_ai_pulse_qr_and_translate(client: TestClient):
     assert tr.status_code == 200
     assert tr.json()["target_language"] == "kn"
     assert tr.json()["translated_text"]
+
+    # 6. Adding photo to existing issue runs AI analysis and appends evidence
+    iss7 = next(
+        i for i in client.get("/api/issues", headers=citizen_hdr).json()["items"]
+        if i["complaint_code"] == "CR-BLR-2026-007"
+    )
+    pothole_img = _make_png_bytes("pothole")
+    add_photo = client.post(
+        f"/api/issues/{iss7['id']}/refresh-evidence",
+        headers=citizen_hdr,
+        data={"caption": "Close-up pipe leak photo", "evidence_type": "supporting", "run_ai_analysis": "true"},
+        files={"image": ("leak_extra.png", pothole_img, "image/png")},
+    )
+    assert add_photo.status_code == 200, add_photo.text
+    updated_iss7 = add_photo.json()["issue"]
+    assert len(updated_iss7["evidence_items"]) >= 2
+    assert updated_iss7["ai_analysis"] is not None

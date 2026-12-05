@@ -5,6 +5,7 @@ import {
   BellPlus,
   BellRing,
   Calendar,
+  Camera,
   CheckCircle2,
   Clock,
   Copy,
@@ -18,6 +19,7 @@ import {
   ShieldAlert,
   Sparkles,
   Star,
+  Upload,
   Users,
   X,
 } from 'lucide-react';
@@ -57,6 +59,10 @@ export const IssueDetailModal: React.FC<IssueDetailModalProps> = ({
   const [submittingFeedback, setSubmittingFeedback] = useState(false);
   const [refreshFile, setRefreshFile] = useState<File | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [extraFile, setExtraFile] = useState<File | null>(null);
+  const [extraPreview, setExtraPreview] = useState<string | null>(null);
+  const [extraCaption, setExtraCaption] = useState('');
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [followBusy, setFollowBusy] = useState(false);
   const [translatedDesc, setTranslatedDesc] = useState<{ text: string; disclosure: string } | null>(null);
   const [translating, setTranslating] = useState(false);
@@ -176,6 +182,47 @@ export const IssueDetailModal: React.FC<IssueDetailModalProps> = ({
       setErr(e.message || 'Upload failed.');
     } finally {
       setRefreshing(false);
+    }
+  };
+
+  const handleExtraFileSelect = (fileObj: File | null) => {
+    setExtraFile(fileObj);
+    if (!fileObj) {
+      setExtraPreview(null);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => setExtraPreview(String(reader.result));
+    reader.readAsDataURL(fileObj);
+  };
+
+  const handleUploadAnalysisPhoto = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!extraFile) return;
+    setUploadingPhoto(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const fd = new FormData();
+      fd.append('image', extraFile);
+      fd.append('latitude', String(issue.latitude));
+      fd.append('longitude', String(issue.longitude));
+      fd.append('caption', extraCaption.trim() || 'Additional evidence for AI analysis');
+      fd.append('evidence_type', 'supporting');
+      fd.append('run_ai_analysis', 'true');
+      await apiRequest(`/api/issues/${issue.id}/refresh-evidence`, {
+        method: 'POST',
+        body: fd,
+      });
+      setMsg('Photo added to evidence and AI Image Analysis updated.');
+      setExtraFile(null);
+      setExtraPreview(null);
+      setExtraCaption('');
+      onUpdated?.();
+    } catch (e: any) {
+      setErr(e.message || 'Could not upload photo.');
+    } finally {
+      setUploadingPhoto(false);
     }
   };
 
@@ -483,7 +530,7 @@ export const IssueDetailModal: React.FC<IssueDetailModalProps> = ({
               {beforeEvidence.length > 1 && (
                 <div>
                   <p className="text-xs font-semibold text-civic-muted mb-1.5">
-                    Additional Citizen Confirmations & Verification Photos
+                    Additional Citizen Confirmations & Verification Photos ({beforeEvidence.length - 1})
                   </p>
                   <div className="flex gap-2 overflow-x-auto pb-1">
                     {beforeEvidence.slice(1).map((ev) => (
@@ -491,19 +538,72 @@ export const IssueDetailModal: React.FC<IssueDetailModalProps> = ({
                         key={ev.id}
                         src={resolveMediaUrl(ev.image_url)}
                         alt={ev.caption || 'Supporting evidence'}
-                        title={`${ev.evidence_type} · ${new Date(ev.uploaded_at).toLocaleDateString()}`}
+                        title={`${ev.evidence_type} · ${new Date(ev.uploaded_at).toLocaleDateString()}${ev.caption ? ` · ${ev.caption}` : ''}`}
                         className="w-20 h-16 object-cover rounded-lg border border-sand-base shrink-0"
                       />
                     ))}
                   </div>
                 </div>
               )}
+
+              {(role === 'citizen' || role === 'admin') && (
+                <form
+                  onSubmit={handleUploadAnalysisPhoto}
+                  className="p-3.5 rounded-2xl bg-sand-ivory border border-dashed border-teal-primary/40 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-teal-deep inline-flex items-center gap-1.5">
+                      <Camera className="w-4 h-4 text-teal-primary" /> Add Photo for Evidence &amp; AI Analysis
+                    </span>
+                    <span className="text-[10px] text-civic-muted">JPEG / PNG / WEBP</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <label className="px-3 py-1.5 rounded-xl bg-white border border-sand-base text-xs font-semibold text-teal-deep cursor-pointer hover:bg-sand-warm inline-flex items-center gap-1.5">
+                      <Upload className="w-3.5 h-3.5 text-teal-primary" />
+                      {extraFile ? extraFile.name : 'Choose Photo'}
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        onChange={(e) => handleExtraFileSelect(e.target.files?.[0] || null)}
+                        className="hidden"
+                      />
+                    </label>
+                    <input
+                      type="text"
+                      value={extraCaption}
+                      onChange={(e) => setExtraCaption(e.target.value)}
+                      placeholder="Optional note / observation..."
+                      className="flex-1 min-w-[160px] rounded-xl border border-sand-base bg-white px-3 py-1.5 text-xs"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!extraFile || uploadingPhoto}
+                      className="px-3.5 py-1.5 rounded-xl bg-teal-deep text-sand-ivory text-xs font-semibold hover:bg-teal-primary disabled:opacity-50 inline-flex items-center gap-1"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      {uploadingPhoto ? 'Uploading...' : 'Add & Analyze'}
+                    </button>
+                  </div>
+                  {extraPreview && (
+                    <div className="flex items-center gap-3 pt-1">
+                      <img
+                        src={extraPreview}
+                        alt="Selected upload preview"
+                        className="w-16 h-12 object-cover rounded-lg border border-sand-base"
+                      />
+                      <span className="text-[11px] text-civic-muted">
+                        Ready to attach and run AI Vision inspection.
+                      </span>
+                    </div>
+                  )}
+                </form>
+              )}
             </div>
           </div>
 
           {/* AI Vision Analysis & Explainable Priority */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {issue.ai_analysis && (
+            {issue.ai_analysis ? (
               <div className="bg-white rounded-2xl p-5 border border-sand-light shadow-card space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="font-bold text-teal-deep text-sm uppercase tracking-wider inline-flex items-center gap-1.5">
@@ -531,6 +631,18 @@ export const IssueDetailModal: React.FC<IssueDetailModalProps> = ({
                 </p>
                 <p className="text-[11px] text-civic-muted bg-sand-warm/60 p-2.5 rounded-lg">
                   {issue.ai_analysis.model_disclosure}
+                </p>
+              </div>
+            ) : (
+              <div className="bg-white rounded-2xl p-5 border border-sand-light shadow-card flex flex-col justify-center space-y-2">
+                <h3 className="font-bold text-teal-deep text-sm uppercase tracking-wider inline-flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4 text-teal-primary" /> AI Image Analysis
+                </h3>
+                <p className="text-xs text-civic-muted">
+                  No AI photo analysis has been recorded for this issue yet.{' '}
+                  {role === 'citizen' || role === 'admin'
+                    ? 'Use "Add Photo for Evidence & AI Analysis" above to upload a photo and generate an inspection.'
+                    : 'Sign in as a Citizen or Admin to upload a photo and run AI Image Analysis.'}
                 </p>
               </div>
             )}
